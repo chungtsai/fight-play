@@ -117,7 +117,7 @@ export class Enemy extends Phaser.GameObjects.Container {
     this.currentAttackRangeX = this.cfg.attackRangeX;
     this.currentAttackRangeY = this.cfg.attackRangeY;
     this.currentAttackIsRadial = false;
-    this.attackDidConnect = false;
+    this.attackHitPlayers = new Set();
     this.subHitsRemaining = 0;
     this.subHitTimerMs = 0;
     this.attackStepIndex = 0;
@@ -280,8 +280,27 @@ export class Enemy extends Phaser.GameObjects.Container {
     this.body.setVelocity(-this.facing * 80, 0);
   }
 
-  updateAI(delta, now, player, hasAttackToken) {
+  _selectTargetPlayer(playersOrPlayer) {
+    if (!playersOrPlayer) return null;
+    if (!Array.isArray(playersOrPlayer)) {
+      return playersOrPlayer.isAlive?.() ? playersOrPlayer : null;
+    }
+    let nearest = null;
+    let bestDist = Infinity;
+    for (const p of playersOrPlayer) {
+      if (!p || !p.active || !p.isAlive()) continue;
+      const d = Math.hypot(p.x - this.x, (p.y - this.y) * 1.4);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = p;
+      }
+    }
+    return nearest;
+  }
+
+  updateAI(delta, now, playersOrPlayer, hasAttackToken) {
     if (!this.active) return;
+    const player = this._selectTargetPlayer(playersOrPlayer);
 
     switch (this.state) {
       case "HITSTUN": {
@@ -372,7 +391,7 @@ export class Enemy extends Phaser.GameObjects.Container {
       case "APPROACH":
       case "ORBIT":
       default: {
-        if (!player.isAlive()) {
+        if (!player || !player.isAlive()) {
           this.body.setVelocity(0, 0);
           this.sprite.anims.stop();
           break;
@@ -554,7 +573,7 @@ export class Enemy extends Phaser.GameObjects.Container {
 
   executeTelegraphAttack(player) {
     this.state = "ATTACK";
-    this.attackDidConnect = false;
+    this.attackHitPlayers.clear();
     this.telegraphGfx.clear();
     this.warnText.setText("");
 
@@ -662,7 +681,7 @@ export class Enemy extends Phaser.GameObjects.Container {
       this.sprite.setFlipX(this.facing < 0);
     }
 
-    this.attackDidConnect = false;
+    this.attackHitPlayers.clear();
     this.subHitsRemaining = Math.max(0, this.subHitsRemaining - 1);
 
     switch (this.currentAttackKind) {

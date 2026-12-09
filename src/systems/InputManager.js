@@ -4,9 +4,10 @@ const PREVENT_DEFAULT_CODES = new Set([
   "ArrowLeft",
   "ArrowRight",
   "Space",
+  "Slash",
 ]);
 
-const KEY_TO_ACTIONS = {
+const SINGLE_KEY_TO_ACTIONS = {
   KeyW: ["up"],
   ArrowUp: ["up"],
   KeyS: ["down"],
@@ -30,6 +31,51 @@ const KEY_TO_ACTIONS = {
   KeyR: ["restart"],
   Enter: ["confirm"],
   Space: ["confirm"],
+  Escape: ["pause"],
+  KeyP: ["pause"],
+};
+
+const P1_KEY_TO_ACTIONS = {
+  KeyW: ["up"],
+  KeyS: ["down"],
+  KeyA: ["left"],
+  KeyD: ["right"],
+  KeyJ: ["punch"],
+  KeyZ: ["punch"],
+  KeyK: ["kick"],
+  KeyX: ["kick"],
+  KeyL: ["guard"],
+  KeyC: ["guard"],
+  ShiftLeft: ["guard"],
+  KeyU: ["ex"],
+  KeyQ: ["ex"],
+  KeyI: ["super"],
+  KeyE: ["super"],
+  KeyR: ["restart"],
+  Enter: ["confirm", "dash"],
+  Space: ["confirm", "dash"],
+  Escape: ["pause"],
+  KeyP: ["pause"],
+};
+
+const P2_KEY_TO_ACTIONS = {
+  ArrowUp: ["up"],
+  ArrowDown: ["down"],
+  ArrowLeft: ["left"],
+  ArrowRight: ["right"],
+  Numpad1: ["punch"],
+  Comma: ["punch"],
+  Numpad2: ["kick"],
+  Period: ["kick"],
+  Numpad3: ["guard"],
+  Slash: ["guard"],
+  ShiftRight: ["guard"],
+  Numpad4: ["ex"],
+  Semicolon: ["ex"],
+  Numpad5: ["super"],
+  Quote: ["super"],
+  Numpad0: ["dash", "confirm"],
+  Backslash: ["dash", "confirm"],
   Escape: ["pause"],
   KeyP: ["pause"],
 };
@@ -102,8 +148,41 @@ function createEmptyJustPressed() {
   };
 }
 
+function createSlotTracker() {
+  return {
+    queuedActions: new Set(),
+    prevActionHeld: {},
+    prevDirHeld: { left: false, right: false, up: false, down: false },
+    prevKbGpLeft: false,
+    prevKbGpRight: false,
+    lastTapLeftAt: -Infinity,
+    lastTapRightAt: -Infinity,
+    state: {
+      moveX: 0,
+      moveY: 0,
+      guardHeld: false,
+      justPressed: createEmptyJustPressed(),
+      activeSource: "keyboard",
+      gamepadConnected: false,
+      gamepadName: "",
+      gamepadCount: 0,
+      gamepadNames: [],
+      playerGamepadConnected: false,
+    },
+  };
+}
+
+function arraysEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Unified input manager merging keyboard, standard Web Gamepad API, and virtual touch controls.
+ * Unified input manager merging keyboard (single or 2P split),
+ * dual Web Gamepad API controllers, and virtual touch controls.
  */
 export class InputManager {
   constructor(options = {}) {
@@ -116,34 +195,21 @@ export class InputManager {
     this._touchMoveX = 0;
     this._touchMoveY = 0;
     this._touchButtons = new Map();
-    this._queuedActions = new Set();
 
-    this._prevActionHeld = {};
-    this._prevDirHeld = { left: false, right: false, up: false, down: false };
-    this._prevKbGpLeft = false;
-    this._prevKbGpRight = false;
-    this._lastTapLeftAt = -Infinity;
-    this._lastTapRightAt = -Infinity;
+    this._twoPlayerHumanMode = false;
+    this._slots = [createSlotTracker(), createSlotTracker()];
 
     this._activeSource = "keyboard";
     this._gamepadConnected = false;
     this._gamepadName = "";
+    this._gamepadCount = 0;
+    this._gamepadNames = [];
     this._lastUpdateNow = null;
-
-    this._state = {
-      moveX: 0,
-      moveY: 0,
-      guardHeld: false,
-      justPressed: createEmptyJustPressed(),
-      activeSource: this._activeSource,
-      gamepadConnected: false,
-      gamepadName: "",
-    };
 
     this._onKeyDown = (event) => this._handleKeyDown(event);
     this._onKeyUp = (event) => this._handleKeyUp(event);
-    this._onGamepadConnected = (event) => this._handleGamepadConnected(event);
-    this._onGamepadDisconnected = () => this._handleGamepadDisconnected();
+    this._onGamepadConnected = () => this._syncGamepadList(true);
+    this._onGamepadDisconnected = () => this._syncGamepadList(true);
 
     if (typeof window !== "undefined") {
       window.addEventListener("keydown", this._onKeyDown);
@@ -151,14 +217,31 @@ export class InputManager {
       window.addEventListener("gamepadconnected", this._onGamepadConnected);
       window.addEventListener("gamepaddisconnected", this._onGamepadDisconnected);
 
-      const initialGp = this._findConnectedGamepad();
-      if (initialGp) {
-        this._gamepadConnected = true;
-        this._gamepadName = initialGp.id || "Gamepad";
-        this._state.gamepadConnected = true;
-        this._state.gamepadName = this._gamepadName;
-      }
+      this._syncGamepadList(false);
     }
+  }
+
+  setTwoPlayerHumanMode(enabled) {
+    const next = Boolean(enabled);
+    if (this._twoPlayerHumanMode === next) return;
+    this._twoPlayerHumanMode = next;
+    for (const slot of this._slots) {
+      slot.queuedActions.clear();
+      slot.prevActionHeld = {};
+      slot.prevKbGpLeft = false;
+      slot.prevKbGpRight = false;
+    }
+  }
+
+  isTwoPlayerHumanMode() {
+    return this._twoPlayerHumanMode;
+  }
+
+  _getKeyMapForSlot(playerIndex) {
+    if (!this._twoPlayerHumanMode) {
+      return playerIndex === 0 ? SINGLE_KEY_TO_ACTIONS : null;
+    }
+    return playerIndex === 0 ? P1_KEY_TO_ACTIONS : P2_KEY_TO_ACTIONS;
   }
 
   _markSource(source, notify = true) {
@@ -176,16 +259,28 @@ export class InputManager {
       event.preventDefault?.();
     }
 
-    const mapped = KEY_TO_ACTIONS[code];
-    if (!mapped) return;
+    const p1Map = this._getKeyMapForSlot(0);
+    const p2Map = this._getKeyMapForSlot(1);
+    const mapped0 = p1Map?.[code] || null;
+    const mapped1 = p2Map?.[code] || null;
+    if (!mapped0 && !mapped1) return;
 
     if (event.repeat) return;
 
     if (!this.keysHeld.has(code)) {
       this.keysHeld.add(code);
-      for (const action of mapped) {
-        if (action !== "left" && action !== "right" && action !== "up" && action !== "down") {
-          this._queuedActions.add(action);
+      if (mapped0) {
+        for (const action of mapped0) {
+          if (action !== "left" && action !== "right" && action !== "up" && action !== "down") {
+            this._slots[0].queuedActions.add(action);
+          }
+        }
+      }
+      if (mapped1) {
+        for (const action of mapped1) {
+          if (action !== "left" && action !== "right" && action !== "up" && action !== "down") {
+            this._slots[1].queuedActions.add(action);
+          }
         }
       }
     }
@@ -199,48 +294,70 @@ export class InputManager {
     this.keysHeld.delete(code);
   }
 
-  _handleGamepadConnected(event) {
-    const gp = event?.gamepad;
-    this._gamepadConnected = true;
-    this._gamepadName = gp?.id || "Gamepad";
-    this._state.gamepadConnected = true;
-    this._state.gamepadName = this._gamepadName;
-    this.onGamepadChange?.(true, this._gamepadName);
-  }
-
-  _handleGamepadDisconnected() {
-    const remaining = this._findConnectedGamepad();
-    this._gamepadConnected = Boolean(remaining);
-    this._gamepadName = remaining ? remaining.id || "Gamepad" : "";
-    this._state.gamepadConnected = this._gamepadConnected;
-    this._state.gamepadName = this._gamepadName;
-    this.onGamepadChange?.(this._gamepadConnected, this._gamepadName);
-  }
-
-  _findConnectedGamepad() {
+  _getConnectedGamepads() {
     if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
-      return null;
+      return [];
     }
     try {
       const pads = navigator.getGamepads();
-      if (!pads) return null;
+      if (!pads) return [];
+      const connected = [];
       for (let i = 0; i < pads.length; i += 1) {
         const gp = pads[i];
-        if (gp && gp.connected) return gp;
+        if (gp && gp.connected) {
+          connected.push(gp);
+        }
       }
+      connected.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+      return connected;
     } catch {
-      return null;
+      return [];
     }
-    return null;
   }
 
-  _readKeyboardMoveAndActions() {
+  _syncGamepadList(notify = true) {
+    const pads = this._getConnectedGamepads();
+    const count = pads.length;
+    const names = pads.map((gp) => gp.id || `Gamepad ${gp.index ?? 0}`);
+    const primaryName = names[0] || "";
+    const connected = count > 0;
+
+    const changed =
+      count !== this._gamepadCount ||
+      !arraysEqual(names, this._gamepadNames);
+
+    this._gamepadCount = count;
+    this._gamepadNames = names;
+    this._gamepadConnected = connected;
+    this._gamepadName = primaryName;
+
+    for (let i = 0; i < this._slots.length; i += 1) {
+      this._slots[i].state.gamepadConnected = connected;
+      this._slots[i].state.gamepadName = primaryName;
+      this._slots[i].state.gamepadCount = count;
+      this._slots[i].state.gamepadNames = names;
+      this._slots[i].state.playerGamepadConnected = Boolean(pads[i]);
+    }
+
+    if (changed && notify) {
+      this.onGamepadChange?.(connected, primaryName, count, names);
+    }
+
+    return pads;
+  }
+
+  _readKeyboardMoveAndActions(playerIndex) {
+    const keyMap = this._getKeyMapForSlot(playerIndex);
+    if (!keyMap) {
+      return { x: 0, y: 0, heldActions: new Set() };
+    }
+
     let x = 0;
     let y = 0;
     const heldActions = new Set();
 
     for (const code of this.keysHeld) {
-      const mapped = KEY_TO_ACTIONS[code];
+      const mapped = keyMap[code];
       if (!mapped) continue;
       for (const action of mapped) {
         if (action === "left") x -= 1;
@@ -338,7 +455,7 @@ export class InputManager {
     this._touchButtons.set(action, isPressed);
     if (isPressed) {
       if (!wasPressed) {
-        this._queuedActions.add(action);
+        this._slots[0].queuedActions.add(action);
       }
       this._markSource("touch", true);
     }
@@ -346,33 +463,13 @@ export class InputManager {
 
   triggerTouchAction(action) {
     if (!TOUCH_ALLOWED_ACTIONS.has(action)) return;
-    this._queuedActions.add(action);
+    this._slots[0].queuedActions.add(action);
     this._markSource("touch", true);
   }
 
-  update(now) {
-    const timestamp =
-      now !== undefined
-        ? now
-        : typeof performance !== "undefined"
-          ? performance.now()
-          : Date.now();
-
-    if (this._lastUpdateNow === timestamp) {
-      return this._state;
-    }
-    this._lastUpdateNow = timestamp;
-
-    const gp = this._findConnectedGamepad();
-    const gpNowConnected = Boolean(gp);
-    const gpNowName = gp ? gp.id || "Gamepad" : "";
-    if (gpNowConnected !== this._gamepadConnected || gpNowName !== this._gamepadName) {
-      this._gamepadConnected = gpNowConnected;
-      this._gamepadName = gpNowName;
-      this.onGamepadChange?.(gpNowConnected, gpNowName);
-    }
-
-    const kb = this._readKeyboardMoveAndActions();
+  _updateSlot(playerIndex, timestamp, gp) {
+    const slot = this._slots[playerIndex];
+    const kb = this._readKeyboardMoveAndActions(playerIndex);
     const pad = this._readGamepadInput(gp);
 
     const justPressed = createEmptyJustPressed();
@@ -382,13 +479,13 @@ export class InputManager {
     for (const action of ACTION_KEYS) {
       const kbHeld = kb.heldActions.has(action);
       const gpHeld = pad.heldActions.has(action);
-      const touchHeld = Boolean(this._touchButtons.get(action));
+      const touchHeld = playerIndex === 0 ? Boolean(this._touchButtons.get(action)) : false;
       const held = kbHeld || gpHeld || touchHeld;
-      const prevHeld = Boolean(this._prevActionHeld[action]);
-      const queued = this._queuedActions.has(action);
+      const prevHeld = Boolean(slot.prevActionHeld[action]);
+      const queued = slot.queuedActions.has(action);
 
       justPressed[action] = queued || (held && !prevHeld);
-      this._prevActionHeld[action] = held;
+      slot.prevActionHeld[action] = held;
 
       if (action === "guard") {
         guardHeld = held;
@@ -409,34 +506,36 @@ export class InputManager {
     const kbGpLeft = kbGpX <= -AXIS_EDGE_THRESHOLD;
     const kbGpRight = kbGpX >= AXIS_EDGE_THRESHOLD;
 
-    if (kbGpLeft && !this._prevKbGpLeft) {
-      if (timestamp - this._lastTapLeftAt <= DOUBLE_TAP_WINDOW_MS) {
+    if (kbGpLeft && !slot.prevKbGpLeft) {
+      if (timestamp - slot.lastTapLeftAt <= DOUBLE_TAP_WINDOW_MS) {
         justPressed.dashLeft = true;
-        this._lastTapLeftAt = -Infinity;
+        slot.lastTapLeftAt = -Infinity;
       } else {
-        this._lastTapLeftAt = timestamp;
+        slot.lastTapLeftAt = timestamp;
       }
-      this._lastTapRightAt = -Infinity;
+      slot.lastTapRightAt = -Infinity;
     }
 
-    if (kbGpRight && !this._prevKbGpRight) {
-      if (timestamp - this._lastTapRightAt <= DOUBLE_TAP_WINDOW_MS) {
+    if (kbGpRight && !slot.prevKbGpRight) {
+      if (timestamp - slot.lastTapRightAt <= DOUBLE_TAP_WINDOW_MS) {
         justPressed.dashRight = true;
-        this._lastTapRightAt = -Infinity;
+        slot.lastTapRightAt = -Infinity;
       } else {
-        this._lastTapRightAt = timestamp;
+        slot.lastTapRightAt = timestamp;
       }
-      this._lastTapLeftAt = -Infinity;
+      slot.lastTapLeftAt = -Infinity;
     }
 
-    this._prevKbGpLeft = kbGpLeft;
-    this._prevKbGpRight = kbGpRight;
+    slot.prevKbGpLeft = kbGpLeft;
+    slot.prevKbGpRight = kbGpRight;
 
-    if (this._queuedActions.has("dashLeft")) justPressed.dashLeft = true;
-    if (this._queuedActions.has("dashRight")) justPressed.dashRight = true;
+    if (slot.queuedActions.has("dashLeft")) justPressed.dashLeft = true;
+    if (slot.queuedActions.has("dashRight")) justPressed.dashRight = true;
 
-    let moveX = kb.x + pad.x + this._touchMoveX;
-    let moveY = kb.y + pad.y + this._touchMoveY;
+    const touchX = playerIndex === 0 ? this._touchMoveX : 0;
+    const touchY = playerIndex === 0 ? this._touchMoveY : 0;
+    let moveX = kb.x + pad.x + touchX;
+    let moveY = kb.y + pad.y + touchY;
     const moveMag = Math.hypot(moveX, moveY);
     if (moveMag > 1) {
       moveX /= moveMag;
@@ -452,23 +551,26 @@ export class InputManager {
       down: moveY >= AXIS_EDGE_THRESHOLD,
     };
 
-    justPressed.left = dirHeld.left && !this._prevDirHeld.left;
-    justPressed.right = dirHeld.right && !this._prevDirHeld.right;
-    justPressed.up = dirHeld.up && !this._prevDirHeld.up;
-    justPressed.down = dirHeld.down && !this._prevDirHeld.down;
+    justPressed.left = dirHeld.left && !slot.prevDirHeld.left;
+    justPressed.right = dirHeld.right && !slot.prevDirHeld.right;
+    justPressed.up = dirHeld.up && !slot.prevDirHeld.up;
+    justPressed.down = dirHeld.down && !slot.prevDirHeld.down;
 
     const newGamepadDir =
-      (pad.x <= -AXIS_EDGE_THRESHOLD || pad.x >= AXIS_EDGE_THRESHOLD || pad.y <= -AXIS_EDGE_THRESHOLD || pad.y >= AXIS_EDGE_THRESHOLD) &&
+      (pad.x <= -AXIS_EDGE_THRESHOLD ||
+        pad.x >= AXIS_EDGE_THRESHOLD ||
+        pad.y <= -AXIS_EDGE_THRESHOLD ||
+        pad.y >= AXIS_EDGE_THRESHOLD) &&
       (justPressed.left || justPressed.right || justPressed.up || justPressed.down);
 
     if (pad.hasActivity) {
       this._markSource("gamepad", newGamepadButton || newGamepadDir);
     }
 
-    this._prevDirHeld = dirHeld;
-    this._queuedActions.clear();
+    slot.prevDirHeld = dirHeld;
+    slot.queuedActions.clear();
 
-    this._state = {
+    slot.state = {
       moveX,
       moveY,
       guardHeld,
@@ -476,18 +578,50 @@ export class InputManager {
       activeSource: this._activeSource,
       gamepadConnected: this._gamepadConnected,
       gamepadName: this._gamepadName,
+      gamepadCount: this._gamepadCount,
+      gamepadNames: this._gamepadNames,
+      playerGamepadConnected: Boolean(gp),
     };
 
-    return this._state;
+    return slot.state;
   }
 
-  getState() {
-    return this._state;
+  update(now) {
+    const timestamp =
+      now !== undefined
+        ? now
+        : typeof performance !== "undefined"
+          ? performance.now()
+          : Date.now();
+
+    if (this._lastUpdateNow === timestamp) {
+      return this._slots[0].state;
+    }
+    this._lastUpdateNow = timestamp;
+
+    const pads = this._syncGamepadList(true);
+    this._updateSlot(0, timestamp, pads[0] || null);
+    this._updateSlot(1, timestamp, pads[1] || null);
+
+    return this._slots[0].state;
   }
 
-  rumble(preset = "light") {
+  getState(playerIndex = 0) {
+    return (this._slots[playerIndex] || this._slots[0]).state;
+  }
+
+  getGamepadCount() {
+    return this._gamepadCount;
+  }
+
+  getConnectedGamepadNames() {
+    return [...this._gamepadNames];
+  }
+
+  rumble(preset = "light", playerIndex = 0) {
     try {
-      const gp = this._findConnectedGamepad();
+      const pads = this._getConnectedGamepads();
+      const gp = pads[playerIndex];
       const actuator = gp?.vibrationActuator;
       if (!actuator || typeof actuator.playEffect !== "function") return;
       const params = RUMBLE_PRESETS[preset] || RUMBLE_PRESETS.light;
@@ -509,6 +643,8 @@ export class InputManager {
     }
     this.keysHeld.clear();
     this._touchButtons.clear();
-    this._queuedActions.clear();
+    for (const slot of this._slots) {
+      slot.queuedActions.clear();
+    }
   }
 }

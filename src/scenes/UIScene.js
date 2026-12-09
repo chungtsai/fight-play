@@ -10,6 +10,7 @@ function formatClock(ms) {
 
 /**
  * Arcade HUD & interactive overlay scene running in parallel over StreetScene.
+ * Supports 1P classic HUD and non-overlapping 2P dual-fighter HUD.
  */
 export class UIScene extends Phaser.Scene {
   constructor() {
@@ -21,22 +22,20 @@ export class UIScene extends Phaser.Scene {
     this.inputManager = this.game.registry.get("inputManager");
     this.touchControls = this.game.registry.get("touchControls");
 
-    this.maxHp = 100;
-    this.drainHp = 100;
-    this.targetHp = 100;
-    this.currentMeter = 0;
-    this.nunchakuState = null;
-
+    this.isTwoPlayerHud = false;
     this.activeOverlay = null;
     this.overlayButtons = [];
     this.overlayButtonIndex = 0;
     this.overlayInputGuardUntil = 0;
     this.bossThresholdsKey = "";
-    this.bossThresholdTicks = [];
     this.bannerTimer = null;
     this.toastTimer = null;
 
-    this.createPlayerHud();
+    this.p1Hud = this.createFighterHudPanel(10, 10, 0);
+    this.p2Hud = this.createFighterHudPanel(642, 10, 1);
+    this.p2Hud.container.setVisible(false);
+    this.p2Hud.buffContainer.setVisible(false);
+
     this.createTopCenterPill();
     this.createTopUtilityButtons();
     this.createScoreAndComboHud();
@@ -45,6 +44,8 @@ export class UIScene extends Phaser.Scene {
     this.createPauseOverlay();
     this.createGameOverOverlay();
     this.createClearOverlay();
+
+    this.applyHudLayout(false);
 
     this.onState = (data) => this.handleState(data);
     this.onCombo = (data) => this.handleCombo(data);
@@ -79,129 +80,191 @@ export class UIScene extends Phaser.Scene {
     });
   }
 
-  createPlayerHud() {
-    const panel = this.add.graphics();
-    panel.fillStyle(0x0b1120, 0.84);
-    panel.fillRoundedRect(14, 12, 368, 96, 8);
-    panel.lineStyle(1.5, 0x334155, 0.95);
-    panel.strokeRoundedRect(14, 12, 368, 96, 8);
+  createFighterHudPanel(panelX, panelY, playerIndex) {
+    const panelW = 308;
+    const panelH = 94;
+    const container = this.add.container(panelX, panelY);
 
-    this.add.rectangle(51, 60, 62, 62, 0x0f172a).setStrokeStyle(2, 0x22d3ee, 0.85);
-    this.portrait = this.add.image(51, 60, "hero-portrait").setDisplaySize(58, 58);
+    const bg = this.add
+      .rectangle(0, 0, panelW, panelH, 0x0b1120, 0.85)
+      .setOrigin(0, 0)
+      .setStrokeStyle(1.5, 0x334155, 0.95);
 
-    this.add.text(90, 20, "HERO", {
-      fontFamily: "'DM Mono', sans-serif",
+    const defaultBorder = playerIndex === 0 ? 0x22d3ee : 0xf472b6;
+    const portraitBox = this.add
+      .rectangle(36, 47, 56, 56, 0x0f172a)
+      .setStrokeStyle(2, defaultBorder, 0.9);
+    const portrait = this.add.image(36, 47, "hero-portrait").setDisplaySize(52, 52);
+
+    const nameText = this.add.text(72, 8, playerIndex === 0 ? "1P 雷恩" : "2P 凜", {
+      fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
       fontSize: "12px",
       fontStyle: "bold",
-      color: "#fb923c"
+      color: playerIndex === 0 ? "#67e8f9" : "#f472b6"
     });
 
-    this.hpText = this.add
-      .text(368, 20, "100 / 100", {
+    const livesText = this.add
+      .text(226, 8, "♥ ×3", {
+        fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
+        fontSize: "11px",
+        fontStyle: "bold",
+        color: "#fb7185"
+      })
+      .setOrigin(1, 0);
+
+    const hpText = this.add
+      .text(298, 8, "100/100", {
         fontFamily: "'DM Mono', sans-serif",
-        fontSize: "12px",
+        fontSize: "11px",
         color: "#e2e8f0"
       })
       .setOrigin(1, 0);
 
-    // HP Bar + delayed white drain layer
-    this.add.rectangle(90, 38, 278, 13, 0x1e293b).setOrigin(0, 0);
-    this.hpDrainBar = this.add.rectangle(90, 38, 278, 13, 0xffffff, 0.85).setOrigin(0, 0);
-    this.hpBar = this.add.rectangle(90, 38, 278, 13, 0x22c55e).setOrigin(0, 0);
+    const hpBarWidth = 226;
+    const hpBg = this.add.rectangle(72, 26, hpBarWidth, 12, 0x1e293b).setOrigin(0, 0);
+    const hpDrainBar = this.add.rectangle(72, 26, hpBarWidth, 12, 0xffffff, 0.85).setOrigin(0, 0);
+    const hpBar = this.add.rectangle(72, 26, hpBarWidth, 12, 0x22c55e).setOrigin(0, 0);
 
-    // Guard Gauge
-    this.add.text(90, 56, "GUARD", {
+    const guardLabel = this.add.text(72, 43, "GUARD", {
       fontFamily: "'DM Mono', sans-serif",
       fontSize: "10px",
       color: "#93c5fd"
     });
-    this.add.rectangle(132, 58, 120, 7, 0x1e293b).setOrigin(0, 0);
-    this.guardBar = this.add.rectangle(132, 58, 120, 7, 0x38bdf8).setOrigin(0, 0);
+    const guardBarWidth = 114;
+    const guardBg = this.add.rectangle(112, 45, guardBarWidth, 7, 0x1e293b).setOrigin(0, 0);
+    const guardBar = this.add.rectangle(112, 45, guardBarWidth, 7, 0x38bdf8).setOrigin(0, 0);
 
-    // Dual Meter Bars
-    this.add.text(90, 72, "BAR 1", {
+    const roleText = this.add
+      .text(298, 43, playerIndex === 0 ? "PLAYER 1" : "CPU", {
+        fontFamily: "'DM Mono', sans-serif",
+        fontSize: "10px",
+        fontStyle: "bold",
+        color: "#94a3b8"
+      })
+      .setOrigin(1, 0);
+
+    const meterBarWidth = 136;
+    const bar1Label = this.add.text(72, 58, "BAR1", {
       fontFamily: "'DM Mono', sans-serif",
       fontSize: "10px",
       color: "#67e8f9"
     });
-    this.add.rectangle(132, 74, 155, 8, 0x1e293b).setOrigin(0, 0);
-    this.meterBar1 = this.add.rectangle(132, 74, 0, 8, 0x06b6d4).setOrigin(0, 0);
-    this.meter1Tag = this.add.text(294, 72, "EX", {
+    const meterBg1 = this.add.rectangle(108, 60, meterBarWidth, 8, 0x1e293b).setOrigin(0, 0);
+    const meterBar1 = this.add.rectangle(108, 60, 0, 8, 0x06b6d4).setOrigin(0, 0);
+    const meter1Tag = this.add.text(250, 58, "EX", {
       fontFamily: "'DM Mono', sans-serif",
       fontSize: "10px",
       color: "#475569"
     });
 
-    this.add.text(90, 87, "BAR 2", {
+    const bar2Label = this.add.text(72, 73, "BAR2", {
       fontFamily: "'DM Mono', sans-serif",
       fontSize: "10px",
       color: "#fcd34d"
     });
-    this.add.rectangle(132, 89, 155, 8, 0x1e293b).setOrigin(0, 0);
-    this.meterBar2 = this.add.rectangle(132, 89, 0, 8, 0xf59e0b).setOrigin(0, 0);
-    this.meter2Tag = this.add.text(294, 87, "SUPER", {
+    const meterBg2 = this.add.rectangle(108, 75, meterBarWidth, 8, 0x1e293b).setOrigin(0, 0);
+    const meterBar2 = this.add.rectangle(108, 75, 0, 8, 0xf59e0b).setOrigin(0, 0);
+    const meter2Tag = this.add.text(250, 73, "SUPER", {
       fontFamily: "'DM Mono', sans-serif",
       fontSize: "10px",
       color: "#475569"
     });
 
-    // Active Nunchaku Weapon Buff Box stacked below top-left panel
-    this.buffContainer = this.add.container(14, 114).setVisible(false);
-    this.buffBg = this.add
-      .rectangle(0, 0, 212, 44, 0x0b1120, 0.86)
+    container.add([
+      bg,
+      portraitBox,
+      portrait,
+      nameText,
+      livesText,
+      hpText,
+      hpBg,
+      hpDrainBar,
+      hpBar,
+      guardLabel,
+      guardBg,
+      guardBar,
+      roleText,
+      bar1Label,
+      meterBg1,
+      meterBar1,
+      meter1Tag,
+      bar2Label,
+      meterBg2,
+      meterBar2,
+      meter2Tag
+    ]);
+
+    const buffX = playerIndex === 0 ? panelX : panelX + panelW - 212;
+    const buffContainer = this.add.container(buffX, panelY + panelH + 6).setVisible(false);
+    const buffBg = this.add
+      .rectangle(0, 0, 212, 42, 0x0b1120, 0.86)
       .setOrigin(0, 0)
       .setStrokeStyle(1.5, 0xfbbf24, 0.95);
-    const buffIcon = this.add.sprite(20, 22, "items-props", 0).setScale(0.45);
-
-    this.buffTitle = this.add.text(38, 8, "雙節棍 ATK +50%", {
+    const buffIcon = this.add.sprite(20, 21, "items-props", 0).setScale(0.42);
+    const buffTitle = this.add.text(38, 7, "雙節棍 ATK +50%", {
       fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
-      fontSize: "12px",
+      fontSize: "11px",
       fontStyle: "bold",
       color: "#fde047"
     });
-    this.buffTimeText = this.add
-      .text(202, 8, "30.0s", {
+    const buffTimeText = this.add
+      .text(202, 7, "30.0s", {
         fontFamily: "'DM Mono', sans-serif",
-        fontSize: "12px",
+        fontSize: "11px",
         fontStyle: "bold",
         color: "#fef08a"
       })
       .setOrigin(1, 0);
-    this.buffBarBg = this.add.rectangle(38, 30, 164, 6, 0x1e293b).setOrigin(0, 0);
-    this.buffBar = this.add.rectangle(38, 30, 164, 6, 0xfbbf24).setOrigin(0, 0);
-    this.buffContainer.add([
-      this.buffBg,
-      buffIcon,
-      this.buffTitle,
-      this.buffTimeText,
-      this.buffBarBg,
-      this.buffBar
-    ]);
+    const buffBarBg = this.add.rectangle(38, 28, 164, 6, 0x1e293b).setOrigin(0, 0);
+    const buffBar = this.add.rectangle(38, 28, 164, 6, 0xfbbf24).setOrigin(0, 0);
+    buffContainer.add([buffBg, buffIcon, buffTitle, buffTimeText, buffBarBg, buffBar]);
+
+    return {
+      playerIndex,
+      container,
+      portraitBox,
+      portrait,
+      nameText,
+      livesText,
+      hpText,
+      hpBar,
+      hpDrainBar,
+      hpBarWidth,
+      guardBar,
+      guardBarWidth,
+      roleText,
+      meterBar1,
+      meterBar2,
+      meterBarWidth,
+      meter1Tag,
+      meter2Tag,
+      buffContainer,
+      buffBg,
+      buffTitle,
+      buffTimeText,
+      buffBar,
+      maxHp: 100,
+      targetHp: 100,
+      drainHp: 100,
+      currentMeter: 0,
+      nunchakuState: null
+    };
   }
 
   createTopCenterPill() {
-    this.stagePillContainer = this.add.container(507, 33);
-    const pillBg = this.add
-      .rectangle(0, 0, 232, 42, 0x0b1120, 0.84)
+    this.stagePillContainer = this.add.container(470, 31);
+    this.stagePillBg = this.add
+      .rectangle(0, 0, 270, 42, 0x0b1120, 0.85)
       .setStrokeStyle(1.4, 0x334155, 0.95);
 
     this.stageTimerText = this.add
-      .text(-104, -9, "STAGE 1/5 • 00:00", {
+      .text(0, -9, "STAGE 1/5 • 00:00", {
         fontFamily: "'DM Mono', sans-serif",
         fontSize: "12px",
         fontStyle: "bold",
         color: "#e2e8f0"
       })
-      .setOrigin(0, 0.5);
-
-    this.livesText = this.add
-      .text(104, -9, "♥ ×3", {
-        fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
-        fontSize: "12px",
-        fontStyle: "bold",
-        color: "#fb7185"
-      })
-      .setOrigin(1, 0.5);
+      .setOrigin(0.5, 0.5);
 
     this.diffSubText = this.add
       .text(0, 10, "標準突圍 • 霓虹夜市", {
@@ -211,19 +274,19 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0.5);
 
-    this.stagePillContainer.add([pillBg, this.stageTimerText, this.livesText, this.diffSubText]);
+    this.stagePillContainer.add([this.stagePillBg, this.stageTimerText, this.diffSubText]);
   }
 
   createTopUtilityButtons() {
     const makeUtilBtn = (cx, label, onClick) => {
       const bg = this.add
-        .rectangle(cx, 28, 34, 32, 0x0b1120, 0.86)
+        .rectangle(cx, 28, 32, 30, 0x0b1120, 0.88)
         .setStrokeStyle(1.4, 0x475569, 0.95)
         .setInteractive({ useHandCursor: true });
       const text = this.add
         .text(cx, 28, label, {
           fontFamily: "'Noto Sans TC', sans-serif",
-          fontSize: "15px",
+          fontSize: "14px",
           color: "#f8fafc"
         })
         .setOrigin(0.5);
@@ -235,22 +298,22 @@ export class UIScene extends Phaser.Scene {
       return { bg, text };
     };
 
-    this.muteUtilBtn = makeUtilBtn(649, "🔊", () => {
+    this.muteUtilBtn = makeUtilBtn(638, "🔊", () => {
       this.game.events.emit("game:toggleMute");
     });
-    this.touchUtilBtn = makeUtilBtn(689, "🕹️", () => {
+    this.touchUtilBtn = makeUtilBtn(676, "🕹️", () => {
       this.game.events.emit("game:toggleTouch");
     });
-    this.pauseUtilBtn = makeUtilBtn(729, "⏸", () => {
+    this.pauseUtilBtn = makeUtilBtn(714, "⏸", () => {
       this.game.events.emit("game:togglePause");
     });
   }
 
   createScoreAndComboHud() {
     this.scoreText = this.add
-      .text(GAME_WIDTH - 18, 16, "SCORE 000000", {
+      .text(GAME_WIDTH - 16, 14, "SCORE 000000", {
         fontFamily: "'DM Mono', sans-serif",
-        fontSize: "16px",
+        fontSize: "15px",
         fontStyle: "bold",
         color: "#f8fafc",
         stroke: "#0f172a",
@@ -259,9 +322,9 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(1, 0);
 
     this.waveText = this.add
-      .text(GAME_WIDTH - 18, 38, "ZONE 1/10  剩餘 0", {
+      .text(GAME_WIDTH - 16, 36, "ZONE 1/10  剩餘 0", {
         fontFamily: "'Noto Sans TC', sans-serif",
-        fontSize: "13px",
+        fontSize: "12px",
         color: "#cbd5e1",
         stroke: "#0f172a",
         strokeThickness: 3
@@ -269,9 +332,9 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(1, 0);
 
     this.comboText = this.add
-      .text(GAME_WIDTH - 18, 66, "", {
+      .text(GAME_WIDTH - 16, 62, "", {
         fontFamily: "'DM Mono', sans-serif",
-        fontSize: "26px",
+        fontSize: "24px",
         fontStyle: "bold",
         color: "#facc15",
         stroke: "#0f172a",
@@ -280,13 +343,61 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(1, 0);
 
     this.comboBarBg = this.add
-      .rectangle(GAME_WIDTH - 148, 100, 130, 4, 0x1e293b)
+      .rectangle(GAME_WIDTH - 146, 94, 130, 4, 0x1e293b)
       .setOrigin(0, 0)
       .setVisible(false);
     this.comboBar = this.add
-      .rectangle(GAME_WIDTH - 148, 100, 130, 4, 0xfacc15)
+      .rectangle(GAME_WIDTH - 146, 94, 130, 4, 0xfacc15)
       .setOrigin(0, 0)
       .setVisible(false);
+  }
+
+  applyHudLayout(is2P) {
+    this.isTwoPlayerHud = Boolean(is2P);
+    this.p2Hud.container.setVisible(this.isTwoPlayerHud);
+    if (!this.isTwoPlayerHud) {
+      this.p2Hud.buffContainer.setVisible(false);
+    }
+
+    if (this.isTwoPlayerHud) {
+      this.stagePillContainer.setPosition(480, 26);
+      this.stagePillBg.setSize(296, 36);
+      this.stageTimerText.setPosition(0, -8);
+      this.diffSubText.setPosition(0, 9);
+
+      this.scoreText.setOrigin(0, 0).setPosition(334, 50).setFontSize("13px");
+      this.waveText.setOrigin(0, 0).setPosition(334, 68).setFontSize("11px");
+
+      const utilBtns = [this.muteUtilBtn, this.touchUtilBtn, this.pauseUtilBtn];
+      const utilXs = [542, 579, 616];
+      utilBtns.forEach((btn, idx) => {
+        btn.bg.setPosition(utilXs[idx], 64);
+        btn.text.setPosition(utilXs[idx], 64);
+      });
+
+      this.comboText.setOrigin(0.5, 0).setPosition(480, 92).setFontSize("22px");
+      this.comboBarBg.setPosition(415, 120);
+      this.comboBar.setPosition(415, 120);
+    } else {
+      this.stagePillContainer.setPosition(470, 31);
+      this.stagePillBg.setSize(270, 42);
+      this.stageTimerText.setPosition(0, -9);
+      this.diffSubText.setPosition(0, 10);
+
+      this.scoreText.setOrigin(1, 0).setPosition(GAME_WIDTH - 16, 14).setFontSize("16px");
+      this.waveText.setOrigin(1, 0).setPosition(GAME_WIDTH - 16, 36).setFontSize("13px");
+
+      const utilBtns = [this.muteUtilBtn, this.touchUtilBtn, this.pauseUtilBtn];
+      const utilXs = [644, 684, 724];
+      utilBtns.forEach((btn, idx) => {
+        btn.bg.setPosition(utilXs[idx], 28);
+        btn.text.setPosition(utilXs[idx], 28);
+      });
+
+      this.comboText.setOrigin(1, 0).setPosition(GAME_WIDTH - 16, 62).setFontSize("26px");
+      this.comboBarBg.setPosition(GAME_WIDTH - 146, 94);
+      this.comboBar.setPosition(GAME_WIDTH - 146, 94);
+    }
   }
 
   createBossBar() {
@@ -372,13 +483,12 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0.5);
     this.goContainer.add([goBg, goLabel]);
 
-    // Gamepad hot-plug toast
     this.toastContainer = this.add
       .container(GAME_WIDTH / 2, 74)
       .setVisible(false)
       .setDepth(900);
     this.toastBg = this.add
-      .rectangle(0, 0, 280, 30, 0x0f172a, 0.92)
+      .rectangle(0, 0, 320, 30, 0x0f172a, 0.92)
       .setStrokeStyle(1.4, 0x22c55e, 0.95);
     this.toastText = this.add
       .text(0, 0, "", {
@@ -399,7 +509,7 @@ export class UIScene extends Phaser.Scene {
     const text = this.add
       .text(x, y, label, {
         fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
-        fontSize: "16px",
+        fontSize: "15px",
         fontStyle: "bold",
         color: "#f8fafc"
       })
@@ -430,12 +540,12 @@ export class UIScene extends Phaser.Scene {
       .setDepth(940);
 
     const backdrop = this.add.rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x020617, 0.72);
-    const panel = this.add
-      .rectangle(0, 0, 390, 290, 0x0b1120, 0.95)
+    this.pausePanel = this.add
+      .rectangle(0, 0, 410, 336, 0x0b1120, 0.95)
       .setStrokeStyle(2.2, 0x22d3ee, 0.95);
 
     const title = this.add
-      .text(0, -104, "遊戲暫停 // PAUSED", {
+      .text(0, -126, "遊戲暫停 // PAUSED", {
         fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
         fontSize: "24px",
         fontStyle: "bold",
@@ -444,25 +554,69 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.pauseSubText = this.add
-      .text(0, -70, "", {
+      .text(0, -92, "", {
         fontFamily: "'Noto Sans TC', sans-serif",
         fontSize: "13px",
         color: "#94a3b8"
       })
       .setOrigin(0.5);
 
-    this.pauseContainer.add([backdrop, panel, title, this.pauseSubText]);
+    this.pauseContainer.add([backdrop, this.pausePanel, title, this.pauseSubText]);
+
+    this.pauseResumeBtn = this.createOverlayButton(
+      this.pauseContainer,
+      0,
+      -42,
+      276,
+      40,
+      "繼續遊戲",
+      0x22d3ee,
+      () => {
+        this.game.events.emit("game:resume");
+      }
+    );
+    this.pauseP2ToggleBtn = this.createOverlayButton(
+      this.pauseContainer,
+      0,
+      10,
+      276,
+      40,
+      "2P 控制: 電腦夥伴 ⇄ 玩家",
+      0x4ade80,
+      () => {
+        this.game.events.emit("game:toggleP2Control");
+      }
+    );
+    this.pauseRetryBtn = this.createOverlayButton(
+      this.pauseContainer,
+      0,
+      62,
+      276,
+      40,
+      "重新開始本關",
+      0xfbbf24,
+      () => {
+        this.game.events.emit("game:retryStage");
+      }
+    );
+    this.pauseTitleBtn = this.createOverlayButton(
+      this.pauseContainer,
+      0,
+      114,
+      276,
+      40,
+      "返回主選單",
+      0xf43f5e,
+      () => {
+        this.game.events.emit("game:returnTitle");
+      }
+    );
 
     this.pauseButtons = [
-      this.createOverlayButton(this.pauseContainer, 0, -18, 256, 42, "繼續遊戲", 0x22d3ee, () => {
-        this.game.events.emit("game:resume");
-      }),
-      this.createOverlayButton(this.pauseContainer, 0, 36, 256, 42, "重新開始本關", 0xfbbf24, () => {
-        this.game.events.emit("game:retryStage");
-      }),
-      this.createOverlayButton(this.pauseContainer, 0, 90, 256, 42, "返回主選單", 0xf43f5e, () => {
-        this.game.events.emit("game:returnTitle");
-      })
+      this.pauseResumeBtn,
+      this.pauseP2ToggleBtn,
+      this.pauseRetryBtn,
+      this.pauseTitleBtn
     ];
   }
 
@@ -515,12 +669,12 @@ export class UIScene extends Phaser.Scene {
 
     const clearBackdrop = this.add.rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x020617, 0.74);
     const clearPanel = this.add
-      .rectangle(0, 0, 580, 396, 0x0b1120, 0.95)
+      .rectangle(0, 0, 590, 404, 0x0b1120, 0.95)
       .setStrokeStyle(2.5, 0x22d3ee, 0.95);
-    const clearTopAccent = this.add.rectangle(0, -198, 580, 4, 0xfacc15, 0.95);
+    const clearTopAccent = this.add.rectangle(0, -202, 590, 4, 0xfacc15, 0.95);
 
     this.clearTitle = this.add
-      .text(0, -162, "STAGE CLEAR!", {
+      .text(0, -166, "STAGE CLEAR!", {
         fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
         fontSize: "24px",
         fontStyle: "bold",
@@ -531,19 +685,19 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.clearStatsText = this.add
-      .text(-248, -116, "", {
+      .text(-256, -120, "", {
         fontFamily: "'DM Mono', 'Noto Sans TC', sans-serif",
-        fontSize: "15px",
-        lineSpacing: 11,
+        fontSize: "14px",
+        lineSpacing: 10,
         color: "#e2e8f0"
       })
       .setOrigin(0, 0);
 
     this.clearRankBox = this.add
-      .rectangle(160, -24, 152, 148, 0x0f172a, 0.9)
+      .rectangle(166, -24, 152, 148, 0x0f172a, 0.9)
       .setStrokeStyle(2.5, 0xfacc15, 0.9);
     const rankCaption = this.add
-      .text(160, -72, "CLEAR RANK", {
+      .text(166, -72, "CLEAR RANK", {
         fontFamily: "'DM Mono', sans-serif",
         fontSize: "12px",
         fontStyle: "bold",
@@ -551,7 +705,7 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
     this.clearRankText = this.add
-      .text(160, -16, "RANK S", {
+      .text(166, -16, "RANK S", {
         fontFamily: "'DM Mono', sans-serif",
         fontSize: "32px",
         fontStyle: "bold",
@@ -561,7 +715,7 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
     this.clearPointsText = this.add
-      .text(160, 28, "100 / 100 PTS", {
+      .text(166, 28, "100 / 100 PTS", {
         fontFamily: "'DM Mono', sans-serif",
         fontSize: "12px",
         color: "#cbd5e1"
@@ -582,10 +736,10 @@ export class UIScene extends Phaser.Scene {
 
     this.clearPrimaryAction = () => this.game.events.emit("game:nextStage");
     this.clearButtons = [
-      this.createOverlayButton(this.clearContainer, -110, 142, 232, 44, "前進下一關 →", 0x22d3ee, () => {
+      this.createOverlayButton(this.clearContainer, -110, 146, 232, 44, "前進下一關 →", 0x22d3ee, () => {
         this.clearPrimaryAction();
       }),
-      this.createOverlayButton(this.clearContainer, 134, 142, 184, 44, "重玩本關", 0xfbbf24, () => {
+      this.createOverlayButton(this.clearContainer, 134, 146, 184, 44, "重玩本關", 0xfbbf24, () => {
         this.game.events.emit("game:retryStage");
       })
     ];
@@ -614,52 +768,106 @@ export class UIScene extends Phaser.Scene {
     });
   }
 
-  handleState(data) {
-    this.maxHp = Math.max(1, data.maxHp || 100);
-    this.targetHp = data.hp;
-    const hpRatio = Math.max(0, Math.min(1, data.hp / this.maxHp));
-    this.hpBar.width = 278 * hpRatio;
-    this.hpBar.fillColor = hpRatio > 0.5 ? 0x22c55e : hpRatio > 0.25 ? 0xf59e0b : 0xef4444;
-    this.hpText.setText(`${data.hp} / ${this.maxHp}`);
+  _updateFighterPanel(panel, pData, is2P) {
+    if (!panel || !pData) return;
+    panel.maxHp = Math.max(1, pData.maxHp || 100);
+    panel.targetHp = pData.hp;
 
-    if (this.portrait) {
-      if (data.hp <= 0) this.portrait.setTint(0x64748b);
-      else if (hpRatio <= 0.25) this.portrait.setTint(0xfca5a5);
-      else this.portrait.clearTint();
+    const hpRatio = Math.max(0, Math.min(1, pData.hp / panel.maxHp));
+    panel.hpBar.width = panel.hpBarWidth * hpRatio;
+    panel.hpBar.fillColor = hpRatio > 0.5 ? 0x22c55e : hpRatio > 0.25 ? 0xf59e0b : 0xef4444;
+    panel.hpText.setText(`${pData.hp}/${panel.maxHp}`);
+
+    if (pData.portraitKey && panel.portrait.texture.key !== pData.portraitKey) {
+      panel.portrait.setTexture(pData.portraitKey);
+      panel.portrait.setDisplaySize(52, 52);
     }
 
-    const guardRatio = Math.max(0, Math.min(1, data.guard / Math.max(1, data.maxGuard || 100)));
-    this.guardBar.width = 120 * guardRatio;
-    this.guardBar.fillColor = data.guardBroken ? 0xef4444 : 0x38bdf8;
+    const prefix = panel.playerIndex === 0 ? "1P" : pData.controlMode === "cpu" ? "CPU" : "2P";
+    panel.nameText.setText(`${prefix} ${pData.charName || ""}`);
+    panel.nameText.setColor(pData.accentHex || (panel.playerIndex === 0 ? "#67e8f9" : "#f472b6"));
+    if (pData.accentColor) {
+      panel.portraitBox.setStrokeStyle(2, pData.accentColor, 0.92);
+    }
 
-    this.currentMeter = data.meter;
-    this.nunchakuState = data.nunchaku || null;
+    if (pData.hp <= 0) panel.portrait.setTint(0x64748b);
+    else if (hpRatio <= 0.25) panel.portrait.setTint(0xfca5a5);
+    else panel.portrait.clearTint();
 
-    const bar1Fill = Math.min(1, data.meter / 100);
-    const bar2Fill = Math.max(0, Math.min(1, (data.meter - 100) / 100));
-    this.meterBar1.width = 155 * bar1Fill;
-    this.meterBar2.width = 155 * bar2Fill;
-    this.meter1Tag.setColor(bar1Fill >= 1 ? "#22d3ee" : "#475569");
-    this.meter1Tag.setText(bar1Fill >= 1 ? "EX [U]" : "EX");
-    this.meter2Tag.setColor(bar2Fill >= 1 ? "#facc15" : "#475569");
-    this.meter2Tag.setText(bar2Fill >= 1 ? "MAX [I]" : "SUPER");
+    if (typeof pData.lives === "number") {
+      panel.livesText.setText(`♥ ×${pData.lives}`);
+      panel.livesText.setColor(pData.lives <= 1 ? "#ef4444" : "#fb7185");
+    }
 
-    if (this.nunchakuState && this.nunchakuState.remainingMs > 0) {
-      this.buffContainer.setVisible(true);
-      const secs = (this.nunchakuState.remainingMs / 1000).toFixed(1);
+    if (panel.playerIndex === 0) {
+      panel.roleText.setText(is2P ? "PLAYER 1" : "SOLO");
+      panel.roleText.setColor("#67e8f9");
+    } else {
+      const isCpu = pData.controlMode === "cpu";
+      panel.roleText.setText(isCpu ? "CPU PARTNER" : "PLAYER 2");
+      panel.roleText.setColor(isCpu ? "#4ade80" : "#f472b6");
+    }
+
+    const guardRatio = Math.max(0, Math.min(1, pData.guard / Math.max(1, pData.maxGuard || 100)));
+    panel.guardBar.width = panel.guardBarWidth * guardRatio;
+    panel.guardBar.fillColor = pData.guardBroken ? 0xef4444 : 0x38bdf8;
+
+    panel.currentMeter = pData.meter;
+    panel.nunchakuState = pData.nunchaku || null;
+
+    const bar1Fill = Math.min(1, pData.meter / 100);
+    const bar2Fill = Math.max(0, Math.min(1, (pData.meter - 100) / 100));
+    panel.meterBar1.width = panel.meterBarWidth * bar1Fill;
+    panel.meterBar2.width = panel.meterBarWidth * bar2Fill;
+    panel.meter1Tag.setColor(bar1Fill >= 1 ? "#22d3ee" : "#475569");
+    panel.meter1Tag.setText(bar1Fill >= 1 ? "EX READY" : "EX");
+    panel.meter2Tag.setColor(bar2Fill >= 1 ? "#facc15" : "#475569");
+    panel.meter2Tag.setText(bar2Fill >= 1 ? "MAX!" : "SUPER");
+
+    if (panel.nunchakuState && panel.nunchakuState.remainingMs > 0) {
+      panel.buffContainer.setVisible(true);
+      const secs = (panel.nunchakuState.remainingMs / 1000).toFixed(1);
       const ratio = Math.max(
         0,
-        Math.min(1, this.nunchakuState.remainingMs / this.nunchakuState.durationMs)
+        Math.min(1, panel.nunchakuState.remainingMs / panel.nunchakuState.durationMs)
       );
-      const isWarn = this.nunchakuState.remainingMs <= 5000;
-      this.buffTimeText.setText(`${secs}s`);
-      this.buffTimeText.setColor(isWarn ? "#fca5a5" : "#fef08a");
-      this.buffTitle.setColor(isWarn ? "#f87171" : "#fde047");
-      this.buffBar.width = 164 * ratio;
-      this.buffBar.fillColor = isWarn ? 0xef4444 : 0xfbbf24;
-      this.buffBg.setStrokeStyle(1.5, isWarn ? 0xef4444 : 0xfbbf24, 0.95);
+      const isWarn = panel.nunchakuState.remainingMs <= 5000;
+      panel.buffTimeText.setText(`${secs}s`);
+      panel.buffTimeText.setColor(isWarn ? "#fca5a5" : "#fef08a");
+      panel.buffTitle.setColor(isWarn ? "#f87171" : "#fde047");
+      panel.buffBar.width = 164 * ratio;
+      panel.buffBar.fillColor = isWarn ? 0xef4444 : 0xfbbf24;
+      panel.buffBg.setStrokeStyle(1.5, isWarn ? 0xef4444 : 0xfbbf24, 0.95);
     } else {
-      this.buffContainer.setVisible(false);
+      panel.buffContainer.setVisible(false);
+    }
+  }
+
+  handleState(data) {
+    const hasP2 = Boolean(data?.p2);
+    if (hasP2 !== this.isTwoPlayerHud) {
+      this.applyHudLayout(hasP2);
+    }
+
+    const p1Payload = data.p1 || {
+      charName: "雷恩",
+      portraitKey: "hero-portrait",
+      accentColor: 0x22d3ee,
+      accentHex: "#67e8f9",
+      controlMode: "human",
+      lives: data.lives,
+      hp: data.hp,
+      maxHp: data.maxHp,
+      guard: data.guard,
+      maxGuard: data.maxGuard,
+      guardBroken: data.guardBroken,
+      meter: data.meter,
+      nunchaku: data.nunchaku
+    };
+    this._updateFighterPanel(this.p1Hud, p1Payload, hasP2);
+
+    if (hasP2) {
+      this._updateFighterPanel(this.p2Hud, data.p2, true);
     }
 
     if (data.stage) {
@@ -667,10 +875,6 @@ export class UIScene extends Phaser.Scene {
         `STAGE ${data.stage.id}/${data.stage.total} • ${formatClock(data.elapsedMs)}`
       );
       this.diffSubText.setText(`${data.stage.difficultyLabel} • ${data.stage.name}`);
-    }
-    if (typeof data.lives === "number") {
-      this.livesText.setText(`♥ ×${data.lives}`);
-      this.livesText.setColor(data.lives <= 1 ? "#ef4444" : "#fb7185");
     }
 
     const muted = Boolean(data.audioMuted);
@@ -754,10 +958,19 @@ export class UIScene extends Phaser.Scene {
     }
 
     const connected = Boolean(data?.connected);
-    const shortName = data?.name ? ` ${String(data.name).slice(0, 18)}` : "";
-    this.toastText.setText(connected ? `🎮 已連線:${shortName}` : "🎮 手把已中斷");
-    this.toastText.setColor(connected ? "#86efac" : "#fca5a5");
-    this.toastBg.setStrokeStyle(1.4, connected ? 0x22c55e : 0xef4444, 0.95);
+    const count = Number.isFinite(data?.count) ? data.count : connected ? 1 : 0;
+    const shortName = data?.name ? ` ${String(data.name).slice(0, 14)}` : "";
+
+    let msg = "🎮 手把已中斷";
+    if (count >= 2) {
+      msg = "🎮 雙搖桿已連線 (2/2)！1P & 2P 就緒";
+    } else if (count === 1) {
+      msg = `🎮 已連線 1 支手把:${shortName}`;
+    }
+
+    this.toastText.setText(msg);
+    this.toastText.setColor(count > 0 ? "#86efac" : "#fca5a5");
+    this.toastBg.setStrokeStyle(1.4, count > 0 ? 0x22c55e : 0xef4444, 0.95);
 
     this.toastContainer.setVisible(true).setAlpha(0).setY(62);
     this.tweens.killTweensOf(this.toastContainer);
@@ -789,7 +1002,45 @@ export class UIScene extends Phaser.Scene {
       this.pauseSubText.setText(
         `STAGE ${data.stageId || 1}/5 • ${data.stageName || ""} (${data.difficultyLabel || ""})`
       );
-      this.setOverlayFocus("pause", this.pauseButtons);
+
+      const p2Mode = data.p2Mode || "off";
+      const hasP2 = p2Mode !== "off";
+      this.pauseP2ToggleBtn.bg.setVisible(hasP2);
+      this.pauseP2ToggleBtn.text.setVisible(hasP2);
+
+      if (hasP2) {
+        this.pausePanel.setSize(410, 336);
+        this.pauseResumeBtn.bg.setY(-42);
+        this.pauseResumeBtn.text.setY(-42);
+        this.pauseP2ToggleBtn.bg.setY(10);
+        this.pauseP2ToggleBtn.text.setY(10);
+        this.pauseP2ToggleBtn.text.setText(
+          p2Mode === "cpu" ? "2P 控制: 電腦夥伴 ⇄ 切玩家" : "2P 控制: 玩家操作 ⇄ 切電腦"
+        );
+        this.pauseRetryBtn.bg.setY(62);
+        this.pauseRetryBtn.text.setY(62);
+        this.pauseTitleBtn.bg.setY(114);
+        this.pauseTitleBtn.text.setY(114);
+        this.setOverlayFocus("pause", [
+          this.pauseResumeBtn,
+          this.pauseP2ToggleBtn,
+          this.pauseRetryBtn,
+          this.pauseTitleBtn
+        ]);
+      } else {
+        this.pausePanel.setSize(390, 290);
+        this.pauseResumeBtn.bg.setY(-18);
+        this.pauseResumeBtn.text.setY(-18);
+        this.pauseRetryBtn.bg.setY(36);
+        this.pauseRetryBtn.text.setY(36);
+        this.pauseTitleBtn.bg.setY(90);
+        this.pauseTitleBtn.text.setY(90);
+        this.setOverlayFocus("pause", [
+          this.pauseResumeBtn,
+          this.pauseRetryBtn,
+          this.pauseTitleBtn
+        ]);
+      }
     } else if (this.activeOverlay === "pause") {
       this.clearOverlayFocus();
     }
@@ -820,8 +1071,12 @@ export class UIScene extends Phaser.Scene {
 
     const clearClock = formatClock(data?.clearTimeMs);
     const parClock = formatClock(data?.parTimeMs);
+    const fighterLine = data?.p2CharName
+      ? `${data.p1CharName || "雷恩"} & ${data.p2CharName} (${data.p2Mode === "cpu" ? "CPU" : "2P"})`
+      : `${data?.p1CharName || "赤拳・雷恩"}`;
 
     this.clearStatsText.setText([
+      `FIGHTER     ${fighterLine}`,
       `SCORE       ${String(data.score ?? 0).padStart(6, "0")}`,
       `CLEAR TIME  ${clearClock} / 目標 ${parClock}`,
       `MAX COMBO   ${data.maxCombo ?? 0} HITS`,
@@ -875,84 +1130,99 @@ export class UIScene extends Phaser.Scene {
     this.comboText.setText("");
     this.comboBarBg.setVisible(false);
     this.comboBar.setVisible(false);
-    this.buffContainer.setVisible(false);
-    this.maxHp = 100;
-    this.drainHp = 100;
-    this.targetHp = 100;
-    this.currentMeter = 0;
-    this.nunchakuState = null;
+
+    for (const panel of [this.p1Hud, this.p2Hud]) {
+      panel.buffContainer.setVisible(false);
+      panel.maxHp = 100;
+      panel.drainHp = 100;
+      panel.targetHp = 100;
+      panel.currentMeter = 0;
+      panel.nunchakuState = null;
+    }
+  }
+
+  _animatePanelStep(panel, time, delta) {
+    if (!panel || !panel.container.visible) return;
+    if (panel.drainHp > panel.targetHp) {
+      panel.drainHp = Math.max(panel.targetHp, panel.drainHp - (delta / 1000) * 38);
+    } else {
+      panel.drainHp = panel.targetHp;
+    }
+    panel.hpDrainBar.width =
+      panel.hpBarWidth * Math.max(0, Math.min(1, panel.drainHp / Math.max(1, panel.maxHp)));
+
+    if (panel.currentMeter >= 100) {
+      const pulse1 = 0.65 + 0.35 * Math.sin(time * 0.01);
+      panel.meterBar1.setAlpha(pulse1);
+      panel.meterBar1.fillColor = 0x22d3ee;
+      panel.meter1Tag.setAlpha(pulse1);
+    } else {
+      panel.meterBar1.setAlpha(1);
+      panel.meterBar1.fillColor = 0x06b6d4;
+      panel.meter1Tag.setAlpha(1);
+    }
+
+    if (panel.currentMeter >= 200) {
+      const pulse2 = 0.65 + 0.35 * Math.sin(time * 0.012);
+      panel.meterBar2.setAlpha(pulse2);
+      panel.meterBar2.fillColor = 0xfacc15;
+      panel.meter2Tag.setAlpha(pulse2);
+    } else {
+      panel.meterBar2.setAlpha(1);
+      panel.meterBar2.fillColor = 0xf59e0b;
+      panel.meter2Tag.setAlpha(1);
+    }
+
+    if (
+      panel.nunchakuState &&
+      panel.nunchakuState.remainingMs > 0 &&
+      panel.nunchakuState.remainingMs <= 5000
+    ) {
+      panel.buffContainer.setAlpha(Math.floor(time / 160) % 2 === 0 ? 0.55 : 1);
+    } else {
+      panel.buffContainer.setAlpha(1);
+    }
   }
 
   update(time, delta) {
-    if (this.drainHp > this.targetHp) {
-      this.drainHp = Math.max(this.targetHp, this.drainHp - (delta / 1000) * 38);
-    } else {
-      this.drainHp = this.targetHp;
-    }
-    this.hpDrainBar.width = 278 * Math.max(0, Math.min(1, this.drainHp / Math.max(1, this.maxHp)));
+    this._animatePanelStep(this.p1Hud, time, delta);
+    this._animatePanelStep(this.p2Hud, time, delta);
 
-    // Pulse BAR 1 [U] cyan when >= 100 and BAR 2 [I] gold when == 200
-    if (this.currentMeter >= 100) {
-      const pulse1 = 0.65 + 0.35 * Math.sin(time * 0.01);
-      this.meterBar1.setAlpha(pulse1);
-      this.meterBar1.fillColor = 0x22d3ee;
-      this.meter1Tag.setAlpha(pulse1);
-    } else {
-      this.meterBar1.setAlpha(1);
-      this.meterBar1.fillColor = 0x06b6d4;
-      this.meter1Tag.setAlpha(1);
-    }
-
-    if (this.currentMeter >= 200) {
-      const pulse2 = 0.65 + 0.35 * Math.sin(time * 0.012);
-      this.meterBar2.setAlpha(pulse2);
-      this.meterBar2.fillColor = 0xfacc15;
-      this.meter2Tag.setAlpha(pulse2);
-    } else {
-      this.meterBar2.setAlpha(1);
-      this.meterBar2.fillColor = 0xf59e0b;
-      this.meter2Tag.setAlpha(1);
-    }
-
-    // Flash Nunchaku buff box red during final 5s
-    if (
-      this.nunchakuState &&
-      this.nunchakuState.remainingMs > 0 &&
-      this.nunchakuState.remainingMs <= 5000
-    ) {
-      this.buffContainer.setAlpha(Math.floor(time / 160) % 2 === 0 ? 0.55 : 1);
-    } else {
-      this.buffContainer.setAlpha(1);
-    }
-
-    // Blinking neon GO! -> indicator when advancing between zones
     if (this.goContainer.visible) {
       this.goContainer.x = GAME_WIDTH - 92 + Math.sin(time * 0.01) * 7;
       this.goContainer.setAlpha(Math.floor(time / 220) % 2 === 0 ? 1 : 0.32);
     }
 
-    // Keyboard & Gamepad navigation inside active overlays
     if (
       this.activeOverlay &&
       this.overlayButtons.length > 0 &&
       this.inputManager &&
       time >= this.overlayInputGuardUntil
     ) {
-      const input = this.inputManager.update(time);
+      this.inputManager.update(time);
+      const input1 = this.inputManager.getState(0);
+      const input2 = this.inputManager.getState(1);
       const count = this.overlayButtons.length;
 
-      if (input.justPressed.up || input.justPressed.left) {
+      const up = input1?.justPressed?.up || input2?.justPressed?.up;
+      const left = input1?.justPressed?.left || input2?.justPressed?.left;
+      const down = input1?.justPressed?.down || input2?.justPressed?.down;
+      const right = input1?.justPressed?.right || input2?.justPressed?.right;
+      const confirm = input1?.justPressed?.confirm || input2?.justPressed?.confirm;
+      const restart = input1?.justPressed?.restart || input2?.justPressed?.restart;
+
+      if (up || left) {
         this.overlayButtonIndex = (this.overlayButtonIndex - 1 + count) % count;
         this.refreshOverlayButtonFocus();
-      } else if (input.justPressed.down || input.justPressed.right) {
+      } else if (down || right) {
         this.overlayButtonIndex = (this.overlayButtonIndex + 1) % count;
         this.refreshOverlayButtonFocus();
-      } else if (input.justPressed.confirm) {
+      } else if (confirm) {
         const activeBtn = this.overlayButtons[this.overlayButtonIndex];
         this.overlayInputGuardUntil = time + 250;
         activeBtn?.onClick?.();
       } else if (
-        input.justPressed.restart &&
+        restart &&
         (this.activeOverlay === "gameover" || this.activeOverlay === "clear")
       ) {
         this.overlayInputGuardUntil = time + 250;

@@ -31,22 +31,39 @@ export class DropSystem {
     return "smallBaozi";
   }
 
-  chooseItemType(player, enemy = null) {
-    if (player && player.health / player.maxHealth < ITEM_CONFIG.lowHpThreshold) {
+  chooseItemType(playersOrPlayer, enemy = null) {
+    const players = Array.isArray(playersOrPlayer)
+      ? playersOrPlayer.filter((p) => p && p.isAlive?.())
+      : playersOrPlayer
+        ? [playersOrPlayer]
+        : [];
+    const lowestHpPlayer =
+      players.length > 0
+        ? players.reduce((best, p) =>
+            p.health / Math.max(1, p.maxHealth) < best.health / Math.max(1, best.maxHealth) ? p : best
+          )
+        : null;
+    const playerMissingNunchaku = players.some((p) => !p.hasNunchaku());
+    const playerNeedsMeter = players.some((p) => p.meter < p.maxMeter * 0.65);
+
+    if (
+      lowestHpPlayer &&
+      lowestHpPlayer.health / Math.max(1, lowestHpPlayer.maxHealth) < ITEM_CONFIG.lowHpThreshold
+    ) {
       if (Math.random() < ITEM_CONFIG.lowHpHealWeight) {
         return this._rollHealType(true);
       }
       return Math.random() < 0.72 ? "nunchaku" : "energyDrink";
     }
 
-    if (player && !player.hasNunchaku()) {
+    if (playerMissingNunchaku) {
       const weaponChance = enemy?.cfg?.preferWeaponDrop ? 0.72 : 0.56;
       if (Math.random() < weaponChance) {
         return "nunchaku";
       }
     }
 
-    if (player && player.meter < player.maxMeter * 0.65 && Math.random() < 0.34) {
+    if (playerNeedsMeter && Math.random() < 0.34) {
       return "energyDrink";
     }
 
@@ -58,7 +75,7 @@ export class DropSystem {
     return "nunchaku";
   }
 
-  onEnemyKilled(enemy, player) {
+  onEnemyKilled(enemy, playersOrPlayer) {
     if (!enemy || enemy.isBoss) return;
 
     const dropChance = enemy.cfg?.dropChance ?? ITEM_CONFIG.gruntDropChance;
@@ -69,18 +86,18 @@ export class DropSystem {
     }
 
     this.killsWithoutDrop = 0;
-    const itemType = this.chooseItemType(player, enemy);
+    const itemType = this.chooseItemType(playersOrPlayer, enemy);
     this.spawnItem(enemy.x, enemy.y, itemType);
   }
 
-  spawnFromProp(x, y, guaranteedItem = null, player = null) {
-    const targetPlayer = player || this.scene.player;
+  spawnFromProp(x, y, guaranteedItem = null, playersOrPlayer = null) {
+    const targetPlayers = playersOrPlayer || this.scene.players || this.scene.player;
     if (guaranteedItem) {
       this.spawnItem(x, y, guaranteedItem);
       return;
     }
     if (Math.random() < ITEM_CONFIG.propDropChance) {
-      this.spawnItem(x, y, this.chooseItemType(targetPlayer));
+      this.spawnItem(x, y, this.chooseItemType(targetPlayers));
     }
   }
 
@@ -152,10 +169,13 @@ export class DropSystem {
     return icon;
   }
 
-  update(delta, player, now) {
+  update(delta, playersOrPlayer, now) {
     if (!this.items.length) return;
     const dt = delta / 1000;
     const bounds = this.scene.arenaBounds || ARENA;
+    const alivePlayers = (Array.isArray(playersOrPlayer) ? playersOrPlayer : [playersOrPlayer]).filter(
+      (p) => p && p.isAlive?.()
+    );
 
     for (let i = this.items.length - 1; i >= 0; i -= 1) {
       const item = this.items[i];
@@ -165,14 +185,12 @@ export class DropSystem {
       if (item.ageMs >= ITEM_CONFIG.dropLifeMs) {
         const fullHpHealExpire =
           HEAL_ITEM_TYPES.has(item.type) &&
-          player &&
-          player.isAlive() &&
-          player.health >= player.maxHealth;
+          alivePlayers.length > 0 &&
+          alivePlayers.every((p) => p.health >= p.maxHealth);
         const fullMeterDrinkExpire =
           item.type === "energyDrink" &&
-          player &&
-          player.isAlive() &&
-          player.meter >= player.maxMeter;
+          alivePlayers.length > 0 &&
+          alivePlayers.every((p) => p.meter >= p.maxMeter);
 
         if (fullHpHealExpire || fullMeterDrinkExpire) {
           this.onBonusScore(ITEM_CONFIG.fullHpExpireBonus);
@@ -222,15 +240,21 @@ export class DropSystem {
         item.container.setAlpha(1);
       }
 
-      // Auto-pickup check after initial pop-out
-      if (player && player.isAlive() && item.ageMs >= 220) {
-        const dx = Math.abs(player.x - item.x);
-        const dy = Math.abs(player.y - item.y);
-        if (dx <= 34 && dy <= 26) {
-          const consumed = this.tryPickup(item, player, now);
-          if (consumed) {
-            item.container.destroy();
-            this.items.splice(i, 1);
+      // Auto-pickup check after initial pop-out across all alive players (closest first)
+      if (alivePlayers.length > 0 && item.ageMs >= 220) {
+        const sorted = [...alivePlayers].sort(
+          (a, b) => Math.hypot(a.x - item.x, a.y - item.y) - Math.hypot(b.x - item.x, b.y - item.y)
+        );
+        for (const p of sorted) {
+          const dx = Math.abs(p.x - item.x);
+          const dy = Math.abs(p.y - item.y);
+          if (dx <= 34 && dy <= 26) {
+            const consumed = this.tryPickup(item, p, now);
+            if (consumed) {
+              item.container.destroy();
+              this.items.splice(i, 1);
+              break;
+            }
           }
         }
       }

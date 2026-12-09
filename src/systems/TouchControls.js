@@ -59,10 +59,12 @@ export class TouchControls {
 
     this._visible = readStoredVisibility(detectTouchCapability());
     this._inGameplay = false;
+    this._isCurrentlyShown = false;
     this._meter = 0;
 
     this._stickPointerId = null;
     this._stickCenter = { x: 0, y: 0 };
+    this._stickMaxRadius = STICK_MAX_RADIUS;
     this._flickDir = 0;
     this._lastFlickLeftAt = -Infinity;
     this._lastFlickRightAt = -Infinity;
@@ -184,8 +186,10 @@ export class TouchControls {
           x: rect.left + rect.width / 2,
           y: rect.top + rect.height / 2,
         };
+        this._stickMaxRadius = Math.max(28, Math.min(STICK_MAX_RADIUS, rect.width * 0.38));
       } else {
         this._stickCenter = { x: event.clientX, y: event.clientY };
+        this._stickMaxRadius = STICK_MAX_RADIUS;
       }
 
       stickZone.classList.add("is-active");
@@ -221,10 +225,11 @@ export class TouchControls {
   }
 
   _updateStick(clientX, clientY) {
+    const maxRadius = this._stickMaxRadius || STICK_MAX_RADIUS;
     const dx = clientX - this._stickCenter.x;
     const dy = clientY - this._stickCenter.y;
     const dist = Math.hypot(dx, dy);
-    const clampedDist = Math.min(STICK_MAX_RADIUS, dist);
+    const clampedDist = Math.min(maxRadius, dist);
     const angle = dist > 0 ? Math.atan2(dy, dx) : 0;
 
     const knobX = dist > 0 ? Math.cos(angle) * clampedDist : 0;
@@ -233,7 +238,7 @@ export class TouchControls {
       this._stickKnob.style.transform = `translate(${knobX.toFixed(1)}px, ${knobY.toFixed(1)}px)`;
     }
 
-    const normDist = clampedDist / STICK_MAX_RADIUS;
+    const normDist = clampedDist / maxRadius;
     let normX = 0;
     let normY = 0;
     if (normDist > STICK_DEADZONE) {
@@ -340,9 +345,19 @@ export class TouchControls {
 
   _syncVisibility() {
     if (!this.root) return;
+    const prevShown = this._isCurrentlyShown;
     const shown = Boolean(this._visible && this._inGameplay);
     this.root.classList.toggle("is-visible", shown);
     this.root.setAttribute("aria-hidden", shown ? "false" : "true");
+
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("touch-controls-active", shown);
+    }
+
+    if (shown !== prevShown) {
+      this._isCurrentlyShown = shown;
+      this.options.onLayoutChange?.(shown);
+    }
   }
 
   isVisible() {
@@ -389,6 +404,11 @@ export class TouchControls {
     this._cleanups = [];
     this._allButtons = [];
     this._buttonPointers.clear();
+
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.remove("touch-controls-active");
+    }
+    this._isCurrentlyShown = false;
 
     if (this.root) {
       if (this._createdRoot && this.root.parentNode) {

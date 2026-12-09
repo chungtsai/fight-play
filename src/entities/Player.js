@@ -1,5 +1,6 @@
 import Phaser from "phaser";
-import { ITEM_CONFIG, MOVES, PLAYER_CONFIG, SKILL_CONFIG } from "../config/combatConfig.js";
+import { getCharacterConfig } from "../config/charactersConfig.js";
+import { ITEM_CONFIG, PLAYER_CONFIG } from "../config/combatConfig.js";
 
 export class Player extends Phaser.GameObjects.Container {
   constructor(scene, x, y, audio, hitFeel, inputManager = null, options = {}) {
@@ -9,6 +10,18 @@ export class Player extends Phaser.GameObjects.Container {
     this.hitFeel = hitFeel;
     this.inputManager = inputManager || scene?.game?.registry?.get("inputManager") || null;
 
+    this.playerIndex = Number(options.playerIndex) || 0;
+    this.controlMode = options.controlMode === "cpu" ? "cpu" : "human";
+    this.partnerAI = options.partnerAI || null;
+    this.charConfig = getCharacterConfig(options.charId);
+    this.useAltTint = Boolean(options.useAltTint);
+    this.showPlayerTag = Boolean(options.showPlayerTag);
+
+    this.lives = options.lives ?? 3;
+    this.livesLost = 0;
+    this.respawning = false;
+    this.currentInput = null;
+
     scene.add.existing(this);
     scene.physics.add.existing(this);
 
@@ -17,23 +30,59 @@ export class Player extends Phaser.GameObjects.Container {
     this.body.setCollideWorldBounds(true);
 
     this.shadow = scene.add.ellipse(0, 0, 42, 13, 0x020617, 0.55);
-    this.baseScale = 0.92;
-    this.sprite = scene.add.sprite(0, 0, "hero", 0);
+    this.playerRing = scene.add.ellipse(0, 0, 48, 16, 0x000000, 0);
+    this.playerRing.setVisible(this.showPlayerTag);
+
+    this.baseScale = this.charConfig.baseScale ?? 0.92;
+    this.sprite = scene.add.sprite(0, 0, this.charConfig.spriteKey, 0);
     this.sprite.setOrigin(0.5, 0.96);
     this.sprite.setScale(this.baseScale);
-    this.sprite.baseTint = 0xffffff;
+    this.sprite.baseTint = this.useAltTint ? this.charConfig.altTint || 0x93c5fd : 0xffffff;
+    if (this.sprite.baseTint !== 0xffffff) {
+      this.sprite.setTint(this.sprite.baseTint);
+    }
 
     this.nunchakuGraphic = scene.add.graphics();
     this.guardGraphic = scene.add.graphics();
-    this.add([this.shadow, this.sprite, this.nunchakuGraphic, this.guardGraphic]);
 
-    // Combat & resource state
+    this.playerTag = scene.add
+      .text(0, -112, "", {
+        fontFamily: "'DM Mono', 'Noto Sans TC', sans-serif",
+        fontSize: "11px",
+        fontStyle: "bold",
+        color: "#67e8f9",
+        stroke: "#020617",
+        strokeThickness: 4
+      })
+      .setOrigin(0.5)
+      .setVisible(this.showPlayerTag);
+
+    this.add([
+      this.shadow,
+      this.playerRing,
+      this.sprite,
+      this.nunchakuGraphic,
+      this.guardGraphic,
+      this.playerTag
+    ]);
+
+    this._refreshPlayerBadge();
+
+    // Combat & resource state from character config
+    const stats = this.charConfig.stats;
     this.state = "IDLE";
     this.facing = 1;
-    this.maxHealth = options.maxHealth ?? PLAYER_CONFIG.maxHealth;
+    const baseHp = options.maxHealth ?? PLAYER_CONFIG.maxHealth;
+    this.maxHealth = Math.max(1, Math.round(baseHp * (stats.hpMult ?? 1)));
     this.health = this.maxHealth;
-    this.guardGauge = PLAYER_CONFIG.maxGuard;
-    this.maxGuard = PLAYER_CONFIG.maxGuard;
+    this.maxGuard = stats.guardMax ?? PLAYER_CONFIG.maxGuard;
+    this.guardGauge = this.maxGuard;
+    this.moveSpeedX = stats.moveSpeedX ?? PLAYER_CONFIG.moveSpeedX;
+    this.moveSpeedY = stats.moveSpeedY ?? PLAYER_CONFIG.moveSpeedY;
+    this.dashSpeedX = stats.dashSpeedX ?? PLAYER_CONFIG.dashSpeedX;
+    this.dashDurationMs = stats.dashDurationMs ?? PLAYER_CONFIG.dashDurationMs;
+    this.meterGainMult = stats.meterGainMult ?? 1.0;
+
     this.meter = 0;
     this.maxMeter = PLAYER_CONFIG.maxMeter;
 
@@ -69,6 +118,8 @@ export class Player extends Phaser.GameObjects.Container {
     this.superFlurryDone = 0;
     this.superFinisherDone = false;
     this.pendingSkillHits = [];
+    this.lastBlinkX = x;
+    this.lastBlinkY = y;
 
     // Z-height physics for knockdowns
     this.z = 0;
@@ -77,6 +128,52 @@ export class Player extends Phaser.GameObjects.Container {
     this.bouncedOnce = false;
 
     this.setDepth(this.y);
+  }
+
+  _refreshPlayerBadge() {
+    if (!this.playerTag || !this.playerRing) return;
+    if (!this.showPlayerTag) {
+      this.playerTag.setVisible(false);
+      this.playerRing.setVisible(false);
+      return;
+    }
+
+    const isP1 = this.playerIndex === 0;
+    const isCpu = this.controlMode === "cpu";
+    const label = isP1 ? "1P" : isCpu ? "CPU" : "2P";
+    const hex = isP1 ? "#22d3ee" : isCpu ? "#4ade80" : "#f472b6";
+    const colorInt = isP1 ? 0x22d3ee : isCpu ? 0x4ade80 : 0xf472b6;
+
+    this.playerTag.setText(label).setColor(hex).setVisible(true);
+    this.playerRing.setStrokeStyle(1.8, colorInt, 0.78).setVisible(true);
+  }
+
+  setControlMode(mode, partnerAI = null) {
+    this.controlMode = mode === "cpu" ? "cpu" : "human";
+    if (partnerAI) {
+      this.partnerAI = partnerAI;
+    }
+    this.bufferedAction = null;
+    this._refreshPlayerBadge();
+  }
+
+  _rumble(preset) {
+    if (this.controlMode === "human") {
+      this.inputManager?.rumble(preset, this.playerIndex);
+    }
+  }
+
+  getControlInput(now, delta = 16, context = null) {
+    if (this.controlMode === "cpu" && this.partnerAI) {
+      this.currentInput = this.partnerAI.update(delta, now, this, context || {});
+      return this.currentInput;
+    }
+    if (this.inputManager) {
+      this.currentInput = this.inputManager.getState(this.playerIndex);
+      return this.currentInput;
+    }
+    this.currentInput = null;
+    return null;
   }
 
   isAlive() {
@@ -93,7 +190,8 @@ export class Player extends Phaser.GameObjects.Container {
   }
 
   isInSuperFlash() {
-    return this.state === "SUPER_ART" && this.skillElapsedMs < SKILL_CONFIG.super.flashMs;
+    const flashMs = this.charConfig?.superArt?.flashMs ?? 350;
+    return this.state === "SUPER_ART" && this.skillElapsedMs < flashMs;
   }
 
   hasNunchaku() {
@@ -129,7 +227,10 @@ export class Player extends Phaser.GameObjects.Container {
     this.meter = Math.min(this.maxMeter, this.meter + amount);
   }
 
-  respawnInPlace(now = 0) {
+  respawnInPlace(now = 0, spawnPos = null) {
+    if (spawnPos) {
+      this.setPosition(spawnPos.x, spawnPos.y);
+    }
     this.health = this.maxHealth;
     this.guardGauge = this.maxGuard;
     this.state = "IDLE";
@@ -154,14 +255,13 @@ export class Player extends Phaser.GameObjects.Container {
     this.hitFeel.spawnFloatingText(this.x, this.y - 88, "REVIVE!", "parry");
   }
 
-  handleInput(now) {
-    if (!this.isAlive() || !this.inputManager) return;
+  handleInput(now, delta, context) {
+    if (!this.isAlive()) return;
 
-    this.inputManager.update(now);
-    const input = this.inputManager.getState();
+    const input = this.getControlInput(now, delta, context);
     const jp = input?.justPressed || {};
 
-    if (jp.punch || jp.kick || jp.ex || jp.super || jp.dash) {
+    if (this.controlMode === "human" && (jp.punch || jp.kick || jp.ex || jp.super || jp.dash)) {
       this.audio.unlock();
     }
 
@@ -185,26 +285,26 @@ export class Player extends Phaser.GameObjects.Container {
         const dir = Math.abs(input.moveX) > 0.25 ? Math.sign(input.moveX) : this.facing;
         this.lastTapDir = 0;
         this.startDash(dir);
-        this.inputManager?.rumble("light");
+        this._rumble("light");
         return;
       }
       if (jp.dashLeft) {
         this.lastTapDir = 0;
         this.startDash(-1);
-        this.inputManager?.rumble("light");
+        this._rumble("light");
         return;
       }
       if (jp.dashRight) {
         this.lastTapDir = 0;
         this.startDash(1);
-        this.inputManager?.rumble("light");
+        this._rumble("light");
         return;
       }
       if (jp.left) {
         if (this.lastTapDir === -1 && now - this.lastTapAt <= PLAYER_CONFIG.dashDoubleTapWindowMs) {
           this.lastTapDir = 0;
           this.startDash(-1);
-          this.inputManager?.rumble("light");
+          this._rumble("light");
           return;
         }
         this.lastTapDir = -1;
@@ -213,7 +313,7 @@ export class Player extends Phaser.GameObjects.Container {
         if (this.lastTapDir === 1 && now - this.lastTapAt <= PLAYER_CONFIG.dashDoubleTapWindowMs) {
           this.lastTapDir = 0;
           this.startDash(1);
-          this.inputManager?.rumble("light");
+          this._rumble("light");
           return;
         }
         this.lastTapDir = 1;
@@ -227,14 +327,21 @@ export class Player extends Phaser.GameObjects.Container {
     this.dashDir = dir;
     this.facing = dir;
     this.sprite.setFlipX(dir < 0);
-    this.stateTimerMs = PLAYER_CONFIG.dashDurationMs;
-    this.body.setVelocity(dir * PLAYER_CONFIG.dashSpeedX, 0);
+    this.stateTimerMs = this.dashDurationMs;
+    this.body.setVelocity(dir * this.dashSpeedX, 0);
     this.hitFeel.spawnDustPuff(this.x - dir * 10, this.y, 4);
     this.audio.playWhoosh(false);
   }
 
+  _resolveAttackFrame(move) {
+    if (Number.isFinite(move.attackFrame)) return move.attackFrame;
+    if (move.id.startsWith("nunchaku")) return 6;
+    if (move.id.toLowerCase().includes("kick") || move.id.toLowerCase().includes("sweep")) return 3;
+    return 2;
+  }
+
   startAttack(moveId) {
-    const move = MOVES[moveId];
+    const move = this.charConfig.moves?.[moveId];
     if (!move) return;
 
     const speedFactor =
@@ -253,12 +360,7 @@ export class Player extends Phaser.GameObjects.Container {
     this.bufferedAction = null;
 
     this.sprite.anims.stop();
-    const attackFrame = move.id.startsWith("nunchaku")
-      ? 6
-      : move.id.includes("kick") || move.id === "sweep" || move.id === "spinKick" || move.id === "dashKick"
-        ? 3
-        : 2;
-    this.sprite.setFrame(attackFrame);
+    this.sprite.setFrame(this._resolveAttackFrame(move));
 
     const lunge = move.lungeVx || 26;
     this.body.setVelocity(this.facing * lunge, 0);
@@ -269,12 +371,14 @@ export class Player extends Phaser.GameObjects.Container {
 
   tryTriggerSkillFromBuffer(now) {
     if (!this.bufferedAction || now > this.bufferExpiresAt) return false;
-    if (this.bufferedAction === "super" && this.meter >= SKILL_CONFIG.super.cost) {
+    const superCost = this.charConfig.superArt?.cost ?? 200;
+    const exCost = this.charConfig.exSkill?.cost ?? 100;
+    if (this.bufferedAction === "super" && this.meter >= superCost) {
       this.bufferedAction = null;
       this.startSuperArt(now);
       return true;
     }
-    if (this.bufferedAction === "ex" && this.meter >= SKILL_CONFIG.ex.cost) {
+    if (this.bufferedAction === "ex" && this.meter >= exCost) {
       this.bufferedAction = null;
       this.startExSkill(now);
       return true;
@@ -283,45 +387,62 @@ export class Player extends Phaser.GameObjects.Container {
   }
 
   startExSkill(now) {
-    if (this.meter < SKILL_CONFIG.ex.cost) return;
-    this.meter -= SKILL_CONFIG.ex.cost;
+    const exCfg = this.charConfig.exSkill;
+    if (!exCfg || this.meter < exCfg.cost) return;
+    this.meter -= exCfg.cost;
     this.state = "EX_SKILL";
     this.currentMove = null;
     this.bufferedAction = null;
-    this.wakeupUntil = Math.max(this.wakeupUntil, now + SKILL_CONFIG.ex.iframeMs);
+    this.wakeupUntil = Math.max(this.wakeupUntil, now + (exCfg.iframeMs || 300));
     this.skillElapsedMs = 0;
     this.skillTicksDone = 0;
     this.pendingSkillHits = [];
+    this.lastBlinkX = this.x;
+    this.lastBlinkY = this.y;
     this.body.setVelocity(0, 0);
     this.sprite.anims.stop();
     this.sprite.setFrame(7);
 
-    const skillName = this.hasNunchaku() ? SKILL_CONFIG.ex.nunchakuName : SKILL_CONFIG.ex.name;
-    this.hitFeel.spawnFloatingText(this.x, this.y - 92, skillName, this.hasNunchaku() ? "buff" : "parry");
+    const skillName = this.hasNunchaku() ? exCfg.nunchakuName : exCfg.name;
+    this.hitFeel.spawnFloatingText(
+      this.x,
+      this.y - 92,
+      skillName,
+      this.hasNunchaku() ? "buff" : "parry"
+    );
     this.audio.playExSkill();
-    this.inputManager?.rumble("medium");
+    this._rumble("medium");
   }
 
   startSuperArt(now) {
-    if (this.meter < SKILL_CONFIG.super.cost) return;
-    this.meter -= SKILL_CONFIG.super.cost;
+    const superCfg = this.charConfig.superArt;
+    if (!superCfg || this.meter < superCfg.cost) return;
+    this.meter -= superCfg.cost;
     this.state = "SUPER_ART";
     this.currentMove = null;
     this.bufferedAction = null;
-    this.wakeupUntil = Math.max(this.wakeupUntil, now + SKILL_CONFIG.super.totalMs);
+    this.wakeupUntil = Math.max(this.wakeupUntil, now + (superCfg.totalMs || 1500));
     this.skillElapsedMs = 0;
     this.superFlurryDone = 0;
     this.superFinisherDone = false;
     this.pendingSkillHits = [];
+    this.lastBlinkX = this.x;
+    this.lastBlinkY = this.y;
     this.body.setVelocity(0, 0);
     this.sprite.anims.stop();
     this.sprite.setFrame(7);
 
-    const title = this.hasNunchaku() ? SKILL_CONFIG.super.nunchakuName : SKILL_CONFIG.super.name;
+    const title = this.hasNunchaku() ? superCfg.nunchakuName : superCfg.name;
     this.hitFeel.clearHitstop();
-    this.hitFeel.playSuperFlashOverlay(this.x, this.y - 44, title, SKILL_CONFIG.super.flashMs);
+    this.hitFeel.playSuperFlashOverlay(
+      this.x,
+      this.y - 44,
+      title,
+      superCfg.flashMs || 350,
+      this.charConfig.accentColor || 0xfacc15
+    );
     this.audio.playSuperFlash();
-    this.inputManager?.rumble("super");
+    this._rumble("super");
   }
 
   consumeBufferedAction(now) {
@@ -330,7 +451,6 @@ export class Player extends Phaser.GameObjects.Container {
       return null;
     }
     if (this.bufferedAction === "ex" || this.bufferedAction === "super") {
-      // Clear unusable skill buffer so it never stalls normal actions
       this.bufferedAction = null;
       return null;
     }
@@ -353,12 +473,12 @@ export class Player extends Phaser.GameObjects.Container {
     this.state = "JUST_GUARD";
     this.stateTimerMs = 150;
     this.guardStartAt = now - 999;
-    this.addMeter(PLAYER_CONFIG.meterOnJustGuard);
+    this.addMeter(Math.round(PLAYER_CONFIG.meterOnJustGuard * this.meterGainMult));
     this.hitFeel.flashEntity(this.sprite, 0x67e8f9, 130);
     this.hitFeel.spawnHitSparks(this.x + this.facing * 20, this.y - 46, this.facing, "parry");
     this.hitFeel.spawnFloatingText(this.x, this.y - 84, "JUST GUARD!", "parry");
     this.audio.playJustGuard();
-    this.inputManager?.rumble("parry");
+    this._rumble("parry");
   }
 
   triggerGuardBreak() {
@@ -369,17 +489,17 @@ export class Player extends Phaser.GameObjects.Container {
     this.hitFeel.flashEntity(this.sprite, 0xf87171, 200);
     this.hitFeel.spawnFloatingText(this.x, this.y - 84, "GUARD BREAK!", "guardBreak");
     this.audio.playGuardBreak();
-    this.inputManager?.rumble("heavy");
+    this._rumble("heavy");
   }
 
   takeDirectHit(damage, dirX, knockdown = false, now = 0) {
     if (!this.isAlive()) return;
     this.health = Math.max(0, this.health - damage);
-    this.addMeter(PLAYER_CONFIG.meterOnDamaged);
+    this.addMeter(Math.round(PLAYER_CONFIG.meterOnDamaged * this.meterGainMult));
     this.hitFeel.resetCombo();
     this.hitFeel.flashEntity(this.sprite, 0xff7777, 160);
     this.hitFeel.spawnFloatingText(this.x, this.y - 78, `-${damage}`, "damage");
-    this.inputManager?.rumble("damage");
+    this._rumble("damage");
 
     if (this.health <= 0) {
       this.state = "DEAD";
@@ -412,9 +532,14 @@ export class Player extends Phaser.GameObjects.Container {
       this.health = Math.max(1, this.health - chipDamage);
     }
     this.guardGauge = Math.max(0, this.guardGauge - guardCost);
-    this.addMeter(PLAYER_CONFIG.meterOnGuard);
+    this.addMeter(Math.round(PLAYER_CONFIG.meterOnGuard * this.meterGainMult));
     this.hitFeel.spawnHitSparks(this.x + this.facing * 18, this.y - 44, this.facing, "guard");
-    this.hitFeel.spawnFloatingText(this.x, this.y - 76, chipDamage > 0 ? `GUARD -${chipDamage}` : "GUARD", "chip");
+    this.hitFeel.spawnFloatingText(
+      this.x,
+      this.y - 76,
+      chipDamage > 0 ? `GUARD -${chipDamage}` : "GUARD",
+      "chip"
+    );
     this.audio.playGuard();
 
     if (this.guardGauge <= 0) {
@@ -424,8 +549,8 @@ export class Player extends Phaser.GameObjects.Container {
     }
   }
 
-  update(delta, now) {
-    this.handleInput(now);
+  update(delta, now, context = null) {
+    this.handleInput(now, delta, context);
 
     // Nunchaku 30s countdown timer (persists through hits; warns in final 5s)
     if (this.weaponType === "nunchaku" && this.weaponRemainingMs > 0 && this.isAlive()) {
@@ -447,8 +572,14 @@ export class Player extends Phaser.GameObjects.Container {
 
     // Guard gauge auto-regeneration when not guarding or broken
     if (this.state !== "GUARD" && this.state !== "GUARD_BREAK" && this.isAlive()) {
-      if (now - this.guardReleasedAt >= PLAYER_CONFIG.guardRegenDelayMs && this.guardGauge < this.maxGuard) {
-        this.guardGauge = Math.min(this.maxGuard, this.guardGauge + (PLAYER_CONFIG.guardRegenPerSec * delta) / 1000);
+      if (
+        now - this.guardReleasedAt >= PLAYER_CONFIG.guardRegenDelayMs &&
+        this.guardGauge < this.maxGuard
+      ) {
+        this.guardGauge = Math.min(
+          this.maxGuard,
+          this.guardGauge + (PLAYER_CONFIG.guardRegenPerSec * delta) / 1000
+        );
       }
     }
 
@@ -459,7 +590,8 @@ export class Player extends Phaser.GameObjects.Container {
       this.sprite.setAlpha(1);
     }
 
-    const guardHeld = Boolean(this.inputManager?.getState()?.guardHeld);
+    const guardHeld = Boolean(this.currentInput?.guardHeld);
+    const starters = this.charConfig.starterMoves;
 
     switch (this.state) {
       case "IDLE":
@@ -473,11 +605,11 @@ export class Player extends Phaser.GameObjects.Container {
         }
         const buffered = this.consumeBufferedAction(now);
         if (buffered === "punch") {
-          this.startAttack(this.hasNunchaku() ? "nunchaku1" : "punch1");
+          this.startAttack(this.hasNunchaku() ? starters.nunchaku : starters.punch);
           break;
         }
         if (buffered === "kick") {
-          this.startAttack("kick");
+          this.startAttack(starters.kick);
           break;
         }
         this.updateMovement();
@@ -491,11 +623,11 @@ export class Player extends Phaser.GameObjects.Container {
         this.stateTimerMs -= delta;
         const buffered = this.consumeBufferedAction(now);
         if (buffered === "punch") {
-          this.startAttack("dashPunch");
+          this.startAttack(starters.dashPunch);
           break;
         }
         if (buffered === "kick") {
-          this.startAttack("dashKick");
+          this.startAttack(starters.dashKick);
           break;
         }
         if (this.stateTimerMs <= 0) {
@@ -561,21 +693,19 @@ export class Player extends Phaser.GameObjects.Container {
   }
 
   updateMovement() {
-    const { moveX, moveY } = this.inputManager
-      ? this.inputManager.getState()
-      : { moveX: 0, moveY: 0 };
+    const { moveX, moveY } = this.currentInput || { moveX: 0, moveY: 0 };
 
     const mag = Math.hypot(moveX, moveY);
     if (mag > 0.05) {
       this.state = "WALK";
       const nx = mag > 1 ? moveX / mag : moveX;
       const ny = mag > 1 ? moveY / mag : moveY;
-      this.body.setVelocity(nx * PLAYER_CONFIG.moveSpeedX, ny * PLAYER_CONFIG.moveSpeedY);
+      this.body.setVelocity(nx * this.moveSpeedX, ny * this.moveSpeedY);
       if (Math.abs(nx) > 0.12) {
         this.facing = nx > 0 ? 1 : -1;
         this.sprite.setFlipX(this.facing < 0);
       }
-      this.sprite.anims.play("hero-walk", true);
+      this.sprite.anims.play(this.charConfig.walkAnimKey, true);
     } else {
       this.state = "IDLE";
       this.body.setVelocity(0, 0);
@@ -599,16 +729,26 @@ export class Player extends Phaser.GameObjects.Container {
     this.attackElapsedMs += delta;
     this.body.setVelocity(this.body.velocity.x * 0.88, 0);
 
-    // Spawn motion arc right as active hitbox begins
+    // Spawn motion arc / chi wave right as active hitbox begins
     if (!this.attackSwingShown && this.attackElapsedMs >= this.effectiveStartupMs) {
       this.attackSwingShown = true;
-      this.hitFeel.spawnMotionArc(
-        this.x + this.facing * 24,
-        this.y - 44,
-        this.facing,
-        move.id,
-        move.trailColor
-      );
+      if (move.vfx === "chiWave") {
+        this.hitFeel.spawnChiWave?.(
+          this.x,
+          this.y,
+          this.facing,
+          move.rangeX,
+          move.trailColor || 0xa855f7
+        );
+      } else {
+        this.hitFeel.spawnMotionArc(
+          this.x + this.facing * 24,
+          this.y - 44,
+          this.facing,
+          move.id,
+          move.trailColor
+        );
+      }
     }
 
     const activeEnd = this.effectiveStartupMs + this.effectiveActiveMs;
@@ -640,29 +780,157 @@ export class Player extends Phaser.GameObjects.Container {
 
   updateExSkill(delta) {
     this.skillElapsedMs += delta;
-    this.body.setVelocity(0, 0);
-
+    const exCfg = this.charConfig.exSkill;
     const usingNunchaku = this.hasNunchaku();
-    const rangeX = usingNunchaku ? SKILL_CONFIG.ex.nunchakuRangeX : SKILL_CONFIG.ex.rangeX;
-    const rangeY = usingNunchaku ? SKILL_CONFIG.ex.nunchakuRangeY : SKILL_CONFIG.ex.rangeY;
+    const rangeX = usingNunchaku ? exCfg.nunchakuRangeX : exCfg.rangeX;
+    const rangeY = usingNunchaku ? exCfg.nunchakuRangeY : exCfg.rangeY;
 
-    while (
-      this.skillTicksDone < SKILL_CONFIG.ex.ticks &&
-      this.skillElapsedMs >= this.skillTicksDone * SKILL_CONFIG.ex.tickIntervalMs
-    ) {
-      this.hitFeel.spawnCycloneRing(this.x, this.y - 40, usingNunchaku ? 88 : 70, usingNunchaku);
-      this.pendingSkillHits.push({
-        kind: "ex",
-        tickIndex: this.skillTicksDone,
-        isFinisher: this.skillTicksDone === SKILL_CONFIG.ex.ticks - 1,
-        damage: SKILL_CONFIG.ex.damagePerTick,
-        rangeX,
-        rangeY
-      });
-      this.skillTicksDone += 1;
+    switch (exCfg.behavior) {
+      case "earthSlam": {
+        this.body.setVelocity(0, 0);
+        const tickTimes = exCfg.tickTimes || [70, 310];
+        const damages = exCfg.damages || [26, 34];
+        while (
+          this.skillTicksDone < tickTimes.length &&
+          this.skillElapsedMs >= tickTimes[this.skillTicksDone]
+        ) {
+          const idx = this.skillTicksDone;
+          const isLast = idx === tickTimes.length - 1;
+          this.hitFeel.spawnGroundSlamWave?.(
+            this.x,
+            this.y,
+            usingNunchaku ? 0xfbbf24 : 0xf97316,
+            isLast ? 1.25 : 0.95
+          );
+          this.audio.playBossSlam();
+          this.pendingSkillHits.push({
+            kind: "ex",
+            shape: "radial",
+            tickIndex: idx,
+            isFinisher: isLast,
+            damage: damages[idx] ?? 26,
+            rangeX,
+            rangeY,
+            breaksArmor: true,
+            knockbackVx: isLast ? 340 : 120,
+            launchVz: isLast ? 240 : 110,
+            knockdown: isLast,
+            bowlingDamage: isLast ? 12 : 0,
+            hitstopMs: isLast ? 95 : 55,
+            shake: { intensity: isLast ? 9 : 7, duration: isLast ? 210 : 150 }
+          });
+          this.skillTicksDone += 1;
+        }
+        break;
+      }
+
+      case "blinkDash": {
+        const dashActive = this.skillElapsedMs < exCfg.durationMs - 60;
+        this.body.setVelocity(dashActive ? this.facing * 420 : 0, 0);
+        while (
+          this.skillTicksDone < exCfg.ticks &&
+          this.skillElapsedMs >= this.skillTicksDone * exCfg.tickIntervalMs
+        ) {
+          const idx = this.skillTicksDone;
+          const isLast = idx === exCfg.ticks - 1;
+          this.hitFeel.spawnBlinkEffect?.(
+            this.lastBlinkX,
+            this.lastBlinkY,
+            this.x,
+            this.y,
+            usingNunchaku ? 0xfbbf24 : 0xec4899
+          );
+          this.lastBlinkX = this.x;
+          this.lastBlinkY = this.y;
+          this.hitFeel.spawnMotionArc(
+            this.x + this.facing * 26,
+            this.y - 42,
+            this.facing,
+            usingNunchaku ? "nunchaku1" : idx % 2 === 0 ? "r_kick2" : "r_punch3",
+            usingNunchaku ? 0xfbbf24 : idx % 2 === 0 ? 0xec4899 : 0x22d3ee
+          );
+          this.audio.playWhoosh(isLast);
+          this.pendingSkillHits.push({
+            kind: "ex",
+            shape: "corridor",
+            tickIndex: idx,
+            isFinisher: isLast,
+            damage: exCfg.damagePerTick,
+            rangeX,
+            rangeY,
+            knockbackVx: isLast ? 290 : 35,
+            launchVz: isLast ? 215 : 40,
+            knockdown: isLast,
+            bowlingDamage: isLast ? 8 : 0,
+            hitstopMs: isLast ? 75 : 32,
+            shake: { intensity: isLast ? 7 : 3, duration: isLast ? 140 : 75 }
+          });
+          this.skillTicksDone += 1;
+        }
+        break;
+      }
+
+      case "chiBeam": {
+        this.body.setVelocity(0, 0);
+        while (
+          this.skillTicksDone < exCfg.ticks &&
+          this.skillElapsedMs >= this.skillTicksDone * exCfg.tickIntervalMs
+        ) {
+          const idx = this.skillTicksDone;
+          const isLast = idx === exCfg.ticks - 1;
+          if (idx === 0 || idx === 3) {
+            this.hitFeel.spawnChiBeam?.(
+              this.x,
+              this.y,
+              this.facing,
+              rangeX,
+              usingNunchaku ? 0xfbbf24 : 0xa855f7
+            );
+          }
+          this.pendingSkillHits.push({
+            kind: "ex",
+            shape: "forward",
+            tickIndex: idx,
+            isFinisher: isLast,
+            damage: exCfg.damagePerTick,
+            rangeX,
+            rangeY,
+            knockbackVx: isLast ? 300 : 28,
+            launchVz: isLast ? 185 : 30,
+            knockdown: isLast,
+            bowlingDamage: isLast ? 10 : 0,
+            hitstopMs: isLast ? 75 : 32,
+            shake: { intensity: isLast ? 7 : 4, duration: isLast ? 150 : 80 }
+          });
+          this.skillTicksDone += 1;
+        }
+        break;
+      }
+
+      case "cyclone":
+      default: {
+        this.body.setVelocity(0, 0);
+        while (
+          this.skillTicksDone < exCfg.ticks &&
+          this.skillElapsedMs >= this.skillTicksDone * exCfg.tickIntervalMs
+        ) {
+          this.hitFeel.spawnCycloneRing(this.x, this.y - 40, usingNunchaku ? 88 : 70, usingNunchaku);
+          this.pendingSkillHits.push({
+            kind: "ex",
+            shape: "radial",
+            tickIndex: this.skillTicksDone,
+            isFinisher: this.skillTicksDone === exCfg.ticks - 1,
+            damage: exCfg.damagePerTick,
+            rangeX,
+            rangeY
+          });
+          this.skillTicksDone += 1;
+        }
+        break;
+      }
     }
 
-    if (this.skillElapsedMs >= SKILL_CONFIG.ex.durationMs) {
+    if (this.skillElapsedMs >= exCfg.durationMs) {
       this.state = "IDLE";
       this.body.setVelocity(0, 0);
     }
@@ -670,62 +938,236 @@ export class Player extends Phaser.GameObjects.Container {
 
   updateSuperArt(delta) {
     this.skillElapsedMs += delta;
+    const superCfg = this.charConfig.superArt;
+    const flashMs = superCfg.flashMs ?? 350;
 
-    if (this.skillElapsedMs < SKILL_CONFIG.super.flashMs) {
+    if (this.skillElapsedMs < flashMs) {
       this.body.setVelocity(0, 0);
       return;
     }
 
-    const flurryElapsed = this.skillElapsedMs - SKILL_CONFIG.super.flashMs;
+    const flurryElapsed = this.skillElapsedMs - flashMs;
     const usingNunchaku = this.hasNunchaku();
-    this.body.setVelocity(flurryElapsed < 980 ? this.facing * 55 : 0, 0);
 
-    while (
-      this.superFlurryDone < SKILL_CONFIG.super.flurryHits &&
-      flurryElapsed >= 40 + this.superFlurryDone * 100
-    ) {
-      const idx = this.superFlurryDone;
-      const arcOffsetX = this.facing * (34 + (idx % 3) * 32);
-      const arcOffsetY = -44 + ((idx % 3) - 1) * 12;
-      this.hitFeel.spawnMotionArc(
-        this.x + arcOffsetX,
-        this.y + arcOffsetY,
-        this.facing,
-        usingNunchaku ? "nunchaku1" : idx % 2 === 0 ? "punch3" : "kick",
-        usingNunchaku ? 0xfbbf24 : idx % 2 === 0 ? 0x38bdf8 : 0xf97316
-      );
-      this.audio.playWhoosh(idx % 2 === 0);
+    switch (superCfg.behavior) {
+      case "titanMeteor": {
+        this.body.setVelocity(flurryElapsed < 960 ? this.facing * 85 : 0, 0);
+        const slamHits = superCfg.slamHits || 5;
+        while (this.superFlurryDone < slamHits && flurryElapsed >= 60 + this.superFlurryDone * 195) {
+          const idx = this.superFlurryDone;
+          this.hitFeel.spawnGroundSlamWave?.(
+            this.x + this.facing * 18,
+            this.y,
+            usingNunchaku ? 0xfbbf24 : 0xf97316,
+            1.1
+          );
+          this.audio.playBossSlam();
+          this.pendingSkillHits.push({
+            kind: "superFlurry",
+            shape: "radial",
+            hitIndex: idx,
+            isFinisher: false,
+            damage: superCfg.damagePerSlam || 22,
+            rangeX: superCfg.rangeX || 175,
+            rangeY: superCfg.rangeY || 68,
+            breaksArmor: true,
+            knockbackVx: 36,
+            launchVz: 70
+          });
+          this.superFlurryDone += 1;
+        }
 
-      this.pendingSkillHits.push({
-        kind: "superFlurry",
-        hitIndex: idx,
-        isFinisher: false,
-        damage: SKILL_CONFIG.super.damagePerHit,
-        rangeX: SKILL_CONFIG.super.rangeX,
-        rangeY: SKILL_CONFIG.super.rangeY
-      });
-      this.superFlurryDone += 1;
+        if (!this.superFinisherDone && flurryElapsed >= 1020) {
+          this.superFinisherDone = true;
+          this.hitFeel.spawnGroundSlamWave?.(
+            this.x,
+            this.y,
+            usingNunchaku ? 0xfbbf24 : 0xef4444,
+            1.55
+          );
+          this.audio.playBossSlam();
+          this.pendingSkillHits.push({
+            kind: "superFinisher",
+            shape: "radial",
+            hitIndex: slamHits,
+            isFinisher: true,
+            damage: superCfg.finisherDamage || 56,
+            rangeX: superCfg.finisherRangeX || 240,
+            rangeY: superCfg.finisherRangeY || 85,
+            breaksArmor: true,
+            knockbackVx: 400,
+            launchVz: 280,
+            knockdown: true,
+            bowlingDamage: 16
+          });
+        }
+        break;
+      }
+
+      case "phantomBlitz": {
+        const zigVx = flurryElapsed < 940 ? this.facing * 125 : 0;
+        this.body.setVelocity(zigVx, 0);
+        const hits = superCfg.flurryHits || 14;
+        while (this.superFlurryDone < hits && flurryElapsed >= 30 + this.superFlurryDone * 68) {
+          const idx = this.superFlurryDone;
+          const arcOffsetX = this.facing * (32 + (idx % 4) * 34);
+          const arcOffsetY = -44 + ((idx % 3) - 1) * 14;
+          if (idx % 2 === 0) {
+            this.hitFeel.spawnBlinkEffect?.(
+              this.lastBlinkX,
+              this.lastBlinkY,
+              this.x,
+              this.y,
+              usingNunchaku ? 0xfbbf24 : 0xec4899
+            );
+            this.lastBlinkX = this.x;
+            this.lastBlinkY = this.y;
+          }
+          this.hitFeel.spawnMotionArc(
+            this.x + arcOffsetX,
+            this.y + arcOffsetY,
+            this.facing,
+            usingNunchaku ? "nunchaku1" : idx % 2 === 0 ? "r_kick2" : "r_punch4",
+            usingNunchaku ? 0xfbbf24 : idx % 2 === 0 ? 0xec4899 : 0x22d3ee
+          );
+          this.audio.playWhoosh(idx % 3 === 0);
+          this.pendingSkillHits.push({
+            kind: "superFlurry",
+            shape: "forward",
+            hitIndex: idx,
+            isFinisher: false,
+            damage: superCfg.damagePerHit || 8,
+            rangeX: superCfg.rangeX || 260,
+            rangeY: superCfg.rangeY || 66,
+            knockbackVx: 14,
+            launchVz: 45
+          });
+          this.superFlurryDone += 1;
+        }
+
+        if (!this.superFinisherDone && flurryElapsed >= 990) {
+          this.superFinisherDone = true;
+          this.hitFeel.spawnSuperShockwave(
+            this.x + this.facing * 44,
+            this.y - 40,
+            this.facing,
+            usingNunchaku
+          );
+          this.pendingSkillHits.push({
+            kind: "superFinisher",
+            shape: "forward",
+            hitIndex: hits,
+            isFinisher: true,
+            damage: superCfg.finisherDamage || 44,
+            rangeX: superCfg.rangeX || 260,
+            rangeY: superCfg.rangeY || 66,
+            knockbackVx: 360,
+            launchVz: 265,
+            knockdown: true,
+            bowlingDamage: 14
+          });
+        }
+        break;
+      }
+
+      case "novaStorm": {
+        this.body.setVelocity(0, 0);
+        const pulses = superCfg.pulses || 8;
+        while (this.superFlurryDone < pulses && flurryElapsed >= 45 + this.superFlurryDone * 115) {
+          const idx = this.superFlurryDone;
+          this.hitFeel.spawnAstralNova?.(this.x, this.y, false);
+          this.audio.playWhoosh(idx % 2 === 0);
+          this.pendingSkillHits.push({
+            kind: "superFlurry",
+            shape: "radial",
+            hitIndex: idx,
+            isFinisher: false,
+            damage: superCfg.damagePerPulse || 12,
+            rangeX: superCfg.rangeX || 255,
+            rangeY: superCfg.rangeY || 96,
+            knockbackVx: 18,
+            launchVz: 45
+          });
+          this.superFlurryDone += 1;
+        }
+
+        if (!this.superFinisherDone && flurryElapsed >= 1000) {
+          this.superFinisherDone = true;
+          this.hitFeel.spawnAstralNova?.(this.x, this.y, true);
+          this.audio.playBossSlam();
+          this.pendingSkillHits.push({
+            kind: "superFinisher",
+            shape: "radial",
+            hitIndex: pulses,
+            isFinisher: true,
+            damage: superCfg.finisherDamage || 48,
+            rangeX: superCfg.rangeX || 255,
+            rangeY: superCfg.rangeY || 96,
+            breaksArmor: true,
+            knockbackVx: 380,
+            launchVz: 265,
+            knockdown: true,
+            bowlingDamage: 14
+          });
+        }
+        break;
+      }
+
+      case "flurry":
+      default: {
+        this.body.setVelocity(flurryElapsed < 980 ? this.facing * 55 : 0, 0);
+        const flurryHits = superCfg.flurryHits || 9;
+        while (
+          this.superFlurryDone < flurryHits &&
+          flurryElapsed >= 40 + this.superFlurryDone * 100
+        ) {
+          const idx = this.superFlurryDone;
+          const arcOffsetX = this.facing * (34 + (idx % 3) * 32);
+          const arcOffsetY = -44 + ((idx % 3) - 1) * 12;
+          this.hitFeel.spawnMotionArc(
+            this.x + arcOffsetX,
+            this.y + arcOffsetY,
+            this.facing,
+            usingNunchaku ? "nunchaku1" : idx % 2 === 0 ? "punch3" : "kick",
+            usingNunchaku ? 0xfbbf24 : idx % 2 === 0 ? 0x38bdf8 : 0xf97316
+          );
+          this.audio.playWhoosh(idx % 2 === 0);
+
+          this.pendingSkillHits.push({
+            kind: "superFlurry",
+            shape: "forward",
+            hitIndex: idx,
+            isFinisher: false,
+            damage: superCfg.damagePerHit,
+            rangeX: superCfg.rangeX,
+            rangeY: superCfg.rangeY
+          });
+          this.superFlurryDone += 1;
+        }
+
+        if (!this.superFinisherDone && flurryElapsed >= 990) {
+          this.superFinisherDone = true;
+          this.hitFeel.spawnSuperShockwave(
+            this.x + this.facing * 44,
+            this.y - 40,
+            this.facing,
+            usingNunchaku
+          );
+          this.pendingSkillHits.push({
+            kind: "superFinisher",
+            shape: "forward",
+            hitIndex: flurryHits,
+            isFinisher: true,
+            damage: superCfg.finisherDamage,
+            rangeX: superCfg.rangeX,
+            rangeY: superCfg.rangeY
+          });
+        }
+        break;
+      }
     }
 
-    if (!this.superFinisherDone && flurryElapsed >= 990) {
-      this.superFinisherDone = true;
-      this.hitFeel.spawnSuperShockwave(
-        this.x + this.facing * 44,
-        this.y - 40,
-        this.facing,
-        usingNunchaku
-      );
-      this.pendingSkillHits.push({
-        kind: "superFinisher",
-        hitIndex: SKILL_CONFIG.super.flurryHits,
-        isFinisher: true,
-        damage: SKILL_CONFIG.super.finisherDamage,
-        rangeX: SKILL_CONFIG.super.rangeX,
-        rangeY: SKILL_CONFIG.super.rangeY
-      });
-    }
-
-    if (this.skillElapsedMs >= SKILL_CONFIG.super.totalMs) {
+    if (this.skillElapsedMs >= (superCfg.totalMs || 1500)) {
       this.state = "IDLE";
       this.body.setVelocity(0, 0);
     }
@@ -772,18 +1214,13 @@ export class Player extends Phaser.GameObjects.Container {
   updateVisualPose(now) {
     this.sprite.y = -this.z;
     this.shadow.setScale(Math.max(0.5, 1 - this.z / 160));
+    if (this.playerTag && this.showPlayerTag) {
+      this.playerTag.y = -112 - this.z;
+    }
 
-    // Procedural pose frame mapping + subtle squash/stretch for 8-frame Hi-Bit sheet
     if (this.state === "ATTACK" && this.currentMove) {
       const inActive = this.isAttackActive();
-      const attackFrame = this.currentMove.id.startsWith("nunchaku")
-        ? 6
-        : this.currentMove.id.includes("kick") ||
-            this.currentMove.id === "sweep" ||
-            this.currentMove.id === "spinKick" ||
-            this.currentMove.id === "dashKick"
-          ? 3
-          : 2;
+      const attackFrame = this._resolveAttackFrame(this.currentMove);
       this.sprite.setFrame(inActive ? attackFrame : 0);
       this.sprite.setScale(
         inActive ? this.baseScale * 1.07 : this.baseScale * 0.98,
@@ -807,13 +1244,22 @@ export class Player extends Phaser.GameObjects.Container {
       this.sprite.x = 0;
       this.sprite.setRotation(-this.facing * 1.25);
     } else if (this.state === "EX_SKILL") {
-      const spinPhase = Math.floor(this.skillElapsedMs / 70) % 2 === 0 ? 1 : -1;
-      const exFrame = this.hasNunchaku() ? (spinPhase > 0 ? 6 : 7) : spinPhase > 0 ? 3 : 7;
-      this.sprite.setFrame(exFrame);
-      this.sprite.setFlipX(spinPhase < 0);
-      this.sprite.setScale(this.baseScale * 1.08, this.baseScale * 0.96);
-      this.sprite.x = 0;
-      this.sprite.setRotation(spinPhase * 0.08);
+      const behavior = this.charConfig.exSkill?.behavior;
+      if (behavior === "chiBeam" || behavior === "earthSlam") {
+        this.sprite.setFrame(7);
+        this.sprite.setFlipX(this.facing < 0);
+        this.sprite.setScale(this.baseScale * 1.08, this.baseScale * 0.96);
+        this.sprite.x = this.facing * 4;
+        this.sprite.setRotation(0);
+      } else {
+        const spinPhase = Math.floor(this.skillElapsedMs / 70) % 2 === 0 ? 1 : -1;
+        const exFrame = this.hasNunchaku() ? (spinPhase > 0 ? 6 : 7) : spinPhase > 0 ? 3 : 7;
+        this.sprite.setFrame(exFrame);
+        this.sprite.setFlipX(behavior === "blinkDash" ? this.facing < 0 : spinPhase < 0);
+        this.sprite.setScale(this.baseScale * 1.08, this.baseScale * 0.96);
+        this.sprite.x = 0;
+        this.sprite.setRotation(behavior === "blinkDash" ? this.facing * 0.1 : spinPhase * 0.08);
+      }
     } else if (this.state === "SUPER_ART") {
       if (this.isInSuperFlash()) {
         this.sprite.setFrame(7);

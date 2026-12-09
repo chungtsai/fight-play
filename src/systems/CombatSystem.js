@@ -68,7 +68,10 @@ export class CombatSystem {
         breaksArmor: Boolean(move.knockdown)
       });
 
-      player.addMeter(move.meterGain + (killed ? PLAYER_CONFIG.meterOnKill : 0));
+      const meterGain = Math.round(
+        (move.meterGain + (killed ? PLAYER_CONFIG.meterOnKill : 0)) * (player.meterGainMult || 1)
+      );
+      player.addMeter(meterGain);
 
       const hitX = (player.x + enemy.x) * 0.5;
       const hitY = enemy.y - (enemy.isBoss ? 68 : 46);
@@ -86,13 +89,15 @@ export class CombatSystem {
         this.hitFeel.microZoom(1.035, 160);
       }
       this.audio.playHit(move.sfxType, comboCount);
-      const rumblePreset =
-        move.sfxType === "finisher" || move.sfxType === "nunchakuFinisher"
-          ? "finisher"
-          : move.sfxType === "heavy" || move.sfxType === "medium" || move.sfxType === "nunchaku"
-            ? "medium"
-            : "light";
-      this.inputManager?.rumble(rumblePreset);
+      if (player.controlMode === "human") {
+        const rumblePreset =
+          move.sfxType === "finisher" || move.sfxType === "nunchakuFinisher"
+            ? "finisher"
+            : move.sfxType === "heavy" || move.sfxType === "medium" || move.sfxType === "nunchaku"
+              ? "medium"
+              : "light";
+        this.inputManager?.rumble(rumblePreset, player.playerIndex || 0);
+      }
 
       if (killed) {
         this.onEnemyKilled(enemy);
@@ -120,6 +125,7 @@ export class CombatSystem {
     const isEx = hitSpec.kind === "ex";
     const isSuperFinisher = hitSpec.kind === "superFinisher";
     const isSuper = hitSpec.kind === "superFlurry" || isSuperFinisher;
+    const shape = hitSpec.shape || (isEx ? "radial" : "forward");
 
     const weaponMult = hasNunchaku
       ? isSuper
@@ -128,22 +134,27 @@ export class CombatSystem {
       : 1.0;
 
     if (isSuperFinisher) {
-      this.hitFeel.triggerHitstop(140);
-      this.hitFeel.shake(11, 280);
+      this.hitFeel.triggerHitstop(hitSpec.hitstopMs ?? 140);
+      this.hitFeel.shake(hitSpec.shake?.intensity ?? 11, hitSpec.shake?.duration ?? 280);
       this.hitFeel.microZoom(1.06, 220);
       this.audio.playHit(
         hasNunchaku ? "nunchakuFinisher" : "finisher",
         this.hitFeel.comboCount || 1
       );
-      this.inputManager?.rumble("finisher");
+      if (player.controlMode === "human") {
+        this.inputManager?.rumble("finisher", player.playerIndex || 0);
+      }
     }
 
     const inSkillBox = (target, extraX = 0, extraY = 0) => {
       const dx = target.x - player.x;
       const dy = Math.abs(target.y - player.y);
       if (dy > hitSpec.rangeY + extraY) return false;
-      if (isEx) {
+      if (shape === "radial") {
         return Math.abs(dx) <= hitSpec.rangeX + extraX;
+      }
+      if (shape === "corridor") {
+        return player.facing * dx >= -48 && player.facing * dx <= hitSpec.rangeX + extraX;
       }
       return player.facing * dx >= -32 && player.facing * dx <= hitSpec.rangeX + extraX;
     };
@@ -169,57 +180,70 @@ export class CombatSystem {
       let dirX = player.facing;
       let skillMove;
 
-      if (isEx) {
+      if (shape === "radial" && isEx) {
         dirX = enemy.x >= player.x ? 1 : -1;
         if (!hitSpec.isFinisher) {
-          // Light inward pull + juggle on ticks 1-3
-          const pull = Math.min(20, Math.abs(player.x - enemy.x) * 0.28);
-          enemy.x += Math.sign(player.x - enemy.x) * pull;
+          const pull = hitSpec.pull ?? Math.min(20, Math.abs(player.x - enemy.x) * 0.28);
+          if (pull > 0) {
+            enemy.x += Math.sign(player.x - enemy.x) * pull;
+          }
           skillMove = {
-            hitstunMs: 220,
-            knockbackVx: 18,
-            launchVz: 55,
-            knockdown: false,
-            bowlingDamage: 0
+            hitstunMs: hitSpec.hitstunMs ?? 220,
+            knockbackVx: hitSpec.knockbackVx ?? 18,
+            launchVz: hitSpec.launchVz ?? 55,
+            knockdown: Boolean(hitSpec.knockdown),
+            bowlingDamage: hitSpec.bowlingDamage ?? 0
           };
         } else {
-          // 360-degree outward knockdown on tick 4
           skillMove = {
-            hitstunMs: 420,
-            knockbackVx: 320,
-            launchVz: 220,
-            knockdown: true,
-            bowlingDamage: 10
+            hitstunMs: hitSpec.hitstunMs ?? 420,
+            knockbackVx: hitSpec.knockbackVx ?? 320,
+            launchVz: hitSpec.launchVz ?? 220,
+            knockdown: hitSpec.knockdown ?? true,
+            bowlingDamage: hitSpec.bowlingDamage ?? 10
           };
         }
-      } else if (isSuperFinisher) {
+      } else if (isEx) {
+        dirX = player.facing;
         skillMove = {
-          hitstunMs: 520,
-          knockbackVx: 380,
-          launchVz: 260,
-          knockdown: true,
-          bowlingDamage: 14
+          hitstunMs: hitSpec.hitstunMs ?? (hitSpec.isFinisher ? 400 : 220),
+          knockbackVx: hitSpec.knockbackVx ?? (hitSpec.isFinisher ? 290 : 28),
+          launchVz: hitSpec.launchVz ?? (hitSpec.isFinisher ? 200 : 35),
+          knockdown: Boolean(hitSpec.knockdown ?? hitSpec.isFinisher),
+          bowlingDamage: hitSpec.bowlingDamage ?? (hitSpec.isFinisher ? 10 : 0)
+        };
+      } else if (isSuperFinisher) {
+        dirX = shape === "radial" ? (enemy.x >= player.x ? 1 : -1) : player.facing;
+        skillMove = {
+          hitstunMs: hitSpec.hitstunMs ?? 520,
+          knockbackVx: hitSpec.knockbackVx ?? 380,
+          launchVz: hitSpec.launchVz ?? 260,
+          knockdown: hitSpec.knockdown ?? true,
+          bowlingDamage: hitSpec.bowlingDamage ?? 14
         };
       } else {
-        // Super flurry hits 1-9: rapid juggle & armor/telegraph break
+        dirX = shape === "radial" ? (enemy.x >= player.x ? 1 : -1) : player.facing;
         skillMove = {
-          hitstunMs: 260,
-          knockbackVx: 20,
-          launchVz: 40,
-          knockdown: false,
-          bowlingDamage: 0
+          hitstunMs: hitSpec.hitstunMs ?? 260,
+          knockbackVx: hitSpec.knockbackVx ?? 20,
+          launchVz: hitSpec.launchVz ?? 40,
+          knockdown: Boolean(hitSpec.knockdown),
+          bowlingDamage: hitSpec.bowlingDamage ?? 0
         };
       }
 
       const { killed } = enemy.applyPlayerHit(finalDamage, skillMove, dirX, now, {
-        breaksArmor: Boolean(hitSpec.isFinisher || isSuper)
+        breaksArmor: Boolean(hitSpec.breaksArmor || hitSpec.isFinisher || isSuper)
       });
       const hitX = (player.x + enemy.x) * 0.5;
       const hitY = enemy.y - (enemy.isBoss ? 68 : 46);
 
       if (isEx) {
-        this.hitFeel.triggerHitstop(hitSpec.isFinisher ? 75 : 40);
-        this.hitFeel.shake(hitSpec.isFinisher ? 7 : 5, hitSpec.isFinisher ? 150 : 95);
+        this.hitFeel.triggerHitstop(hitSpec.hitstopMs ?? (hitSpec.isFinisher ? 75 : 40));
+        this.hitFeel.shake(
+          hitSpec.shake?.intensity ?? (hitSpec.isFinisher ? 7 : 5),
+          hitSpec.shake?.duration ?? (hitSpec.isFinisher ? 150 : 95)
+        );
         this.hitFeel.spawnHitSparks(
           hitX,
           hitY,
@@ -242,7 +266,9 @@ export class CombatSystem {
               : "heavy",
           comboCount
         );
-        this.inputManager?.rumble(hitSpec.isFinisher ? "heavy" : "medium");
+        if (player.controlMode === "human") {
+          this.inputManager?.rumble(hitSpec.isFinisher ? "heavy" : "medium", player.playerIndex || 0);
+        }
       } else if (isSuperFinisher) {
         this.hitFeel.spawnHitSparks(
           hitX,
@@ -302,67 +328,76 @@ export class CombatSystem {
     }
   }
 
-  resolveEnemyAttacks(enemies, player, now) {
-    if (!player.isAlive() || player.isInvulnerable(now)) return;
+  resolveEnemyAttacks(enemies, playersOrPlayer, now) {
+    const players = Array.isArray(playersOrPlayer) ? playersOrPlayer : [playersOrPlayer];
+    const targetPlayers = players.filter((p) => p && p.isAlive() && !p.isInvulnerable(now));
+    if (!targetPlayers.length) return;
 
     for (const enemy of enemies) {
-      if (!enemy.isAlive() || enemy.state !== "ATTACK" || enemy.attackDidConnect) continue;
+      if (!enemy.isAlive() || enemy.state !== "ATTACK") continue;
 
-      const dx = player.x - enemy.x;
-      const dy = Math.abs(player.y - enemy.y);
       const isRadial =
         Boolean(enemy.currentAttackIsRadial) || enemy.currentAttackKind === "groundSlam";
 
-      if (isRadial) {
-        const rangeX = enemy.currentAttackRangeX || enemy.cfg.slamRangeX || 165;
-        const rangeY = enemy.currentAttackRangeY || enemy.cfg.slamRangeY || 56;
-        if (Math.abs(dx) > rangeX || dy > rangeY) continue;
-      } else {
-        const reachX = (enemy.currentAttackRangeX || enemy.cfg.attackRangeX) + 12;
-        const reachY = (enemy.currentAttackRangeY || enemy.cfg.attackRangeY) + 8;
-        if (dy > reachY || enemy.facing * dx < -18 || enemy.facing * dx > reachX) continue;
-      }
+      for (const player of targetPlayers) {
+        if (!player.isAlive() || player.isInvulnerable(now)) continue;
+        if (enemy.attackHitPlayers?.has(player)) continue;
 
-      enemy.attackDidConnect = true;
-      const hitDirX = isRadial ? (dx !== 0 ? Math.sign(dx) : enemy.facing) : enemy.facing;
-      const isFromFront = player.facing !== enemy.facing;
+        const dx = player.x - enemy.x;
+        const dy = Math.abs(player.y - enemy.y);
 
-      // 1. Just Guard check (blocks even heavy front attacks except unblockable red attacks)
-      if (!enemy.currentAttackUnblockable && isFromFront && player.isInJustGuardWindow(now)) {
-        player.triggerJustGuardSuccess(now);
-        this.onJustGuard();
-        enemy.enterStaggered(600);
-        this.hitFeel.triggerHitstop(80);
-        this.hitFeel.shake(5, 120);
-        this.hitFeel.microZoom(1.03, 130);
-        this.inputManager?.rumble("parry");
-        continue;
-      }
+        if (isRadial) {
+          const rangeX = enemy.currentAttackRangeX || enemy.cfg.slamRangeX || 165;
+          const rangeY = enemy.currentAttackRangeY || enemy.cfg.slamRangeY || 56;
+          if (Math.abs(dx) > rangeX || dy > rangeY) continue;
+        } else {
+          const reachX = (enemy.currentAttackRangeX || enemy.cfg.attackRangeX) + 12;
+          const reachY = (enemy.currentAttackRangeY || enemy.cfg.attackRangeY) + 8;
+          if (dy > reachY || enemy.facing * dx < -18 || enemy.facing * dx > reachX) continue;
+        }
 
-      // 2. Normal Guard check
-      if (!enemy.currentAttackUnblockable && isFromFront && player.state === "GUARD") {
-        const chipDamage = this.computeDamage(enemy.currentAttackDamage, {
-          guardMult: PLAYER_CONFIG.guardDamageMultiplier
-        });
-        player.takeChipDamage(chipDamage, enemy.currentAttackGuardCost, hitDirX);
-        this.hitFeel.triggerHitstop(35);
-        this.hitFeel.shake(3, 80);
-        continue;
-      }
+        enemy.attackHitPlayers?.add(player);
+        const hitDirX = isRadial ? (dx !== 0 ? Math.sign(dx) : enemy.facing) : enemy.facing;
+        const isFromFront = player.facing !== enemy.facing;
 
-      // 3. Direct Hit
-      const directDamage = this.computeDamage(enemy.currentAttackDamage);
-      const knockdown = Boolean(enemy.currentAttackUnblockable);
-      player.takeDirectHit(directDamage, hitDirX, knockdown, now);
-      this.onPlayerDamaged(directDamage);
-      this.hitFeel.triggerHitstop(knockdown ? 85 : 45);
-      this.hitFeel.shake(knockdown ? 8 : 4, knockdown ? 180 : 100);
-      this.hitFeel.spawnHitSparks(player.x, player.y - 46, hitDirX, knockdown ? "heavy" : "light");
-      this.audio.playHit(knockdown ? "heavy" : "light", 1);
+        // 1. Just Guard check (blocks even heavy front attacks except unblockable red attacks)
+        if (!enemy.currentAttackUnblockable && isFromFront && player.isInJustGuardWindow(now)) {
+          player.triggerJustGuardSuccess(now);
+          this.onJustGuard(player);
+          enemy.enterStaggered(600);
+          this.hitFeel.triggerHitstop(80);
+          this.hitFeel.shake(5, 120);
+          this.hitFeel.microZoom(1.03, 130);
+          if (player.controlMode === "human") {
+            this.inputManager?.rumble("parry", player.playerIndex || 0);
+          }
+          continue;
+        }
 
-      if (!player.isAlive()) {
-        this.onPlayerKilled();
-        break;
+        // 2. Normal Guard check
+        if (!enemy.currentAttackUnblockable && isFromFront && player.state === "GUARD") {
+          const chipDamage = this.computeDamage(enemy.currentAttackDamage, {
+            guardMult: PLAYER_CONFIG.guardDamageMultiplier
+          });
+          player.takeChipDamage(chipDamage, enemy.currentAttackGuardCost, hitDirX);
+          this.hitFeel.triggerHitstop(35);
+          this.hitFeel.shake(3, 80);
+          continue;
+        }
+
+        // 3. Direct Hit
+        const directDamage = this.computeDamage(enemy.currentAttackDamage);
+        const knockdown = Boolean(enemy.currentAttackUnblockable);
+        player.takeDirectHit(directDamage, hitDirX, knockdown, now);
+        this.onPlayerDamaged(directDamage, player);
+        this.hitFeel.triggerHitstop(knockdown ? 85 : 45);
+        this.hitFeel.shake(knockdown ? 8 : 4, knockdown ? 180 : 100);
+        this.hitFeel.spawnHitSparks(player.x, player.y - 46, hitDirX, knockdown ? "heavy" : "light");
+        this.audio.playHit(knockdown ? "heavy" : "light", 1);
+
+        if (!player.isAlive()) {
+          this.onPlayerKilled(player);
+        }
       }
     }
   }

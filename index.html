@@ -6,6 +6,9 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="theme-color" content="#0b1120" />
     <title>街頭突圍：霓虹快打 | Street Brawler: Neon Rush</title>
   </head>
@@ -14,25 +17,29 @@
       <header class="heading">
         <p class="eyebrow">PHASER 2D BEAT 'EM UP • 5 STAGES</p>
         <h1>街頭突圍：霓虹快打</h1>
-        <p class="subtitle">橫跨 5 大霓虹街區、挑戰 5 位關底魔王，支援鍵盤、手把與行動觸控。</p>
+        <p class="subtitle">4 位獨立招式角色（2男2女）、支援 2P 電腦夥伴與雙人雙搖桿協力，橫跨 5 大霓虹街區。</p>
       </header>
       <section class="game-shell" aria-label="街頭格鬥遊戲">
         <div id="game"></div>
       </section>
       <footer class="help">
-        <span><kbd>WASD</kbd> / <kbd>方向鍵</kbd> 移動（雙擊左右前衝）</span>
-        <span><kbd>J</kbd> / <kbd>Z</kbd> 拳擊連段</span>
-        <span><kbd>K</kbd> / <kbd>X</kbd> 踢擊・混合終結</span>
-        <span><kbd>L</kbd> / <kbd>C</kbd> / <kbd>Shift</kbd> 防禦・精準格擋</span>
-        <span><kbd>U</kbd> / <kbd>Q</kbd> 小招（1 氣）</span>
-        <span><kbd>I</kbd> / <kbd>E</kbd> 大招（2 氣）</span>
-        <span><kbd>Esc</kbd> / <kbd>P</kbd> 暫停</span>
+        <span><kbd>1P 鍵盤</kbd> <kbd>WASD</kbd> 移動（雙擊前衝）・<kbd>J/Z</kbd> 拳・<kbd>K/X</kbd> 踢・<kbd>L/C</kbd> 防禦・<kbd>U/Q</kbd> 小招・<kbd>I/E</kbd> 大招</span>
+        <span><kbd>2P 鍵盤</kbd> <kbd>方向鍵</kbd> 移動・<kbd>Numpad 1 / ,</kbd> 拳・<kbd>2 / .</kbd> 踢・<kbd>3 / /</kbd> 防禦・<kbd>4 / ;</kbd> 小招・<kbd>5 / '</kbd> 大招</span>
+        <span><kbd>雙搖桿</kbd> 支援連接 2 支手把進行 1P/2P 協力（X/Y 拳踢・B 小招・RT 大招・LB/RB 防禦・A 衝刺）</span>
+        <span><kbd>Esc</kbd> / <kbd>P</kbd> 暫停（可切換 2P 電腦/玩家）</span>
         <span><kbd>R</kbd> 重新開始本關</span>
-        <span><kbd>手把</kbd> 左搖桿/十字鍵移動・X/Y 拳踢・B EX・RT 大招・LB/RB 防禦</span>
         <span><kbd>觸控搖桿</kbd> 行動裝置自動啟用，或於右上角 🕹️ 手動切換</span>
       </footer>
     </main>
     <div id="touch-controls" class="touch-controls" aria-label="螢幕虛擬搖桿與操作按鈕"></div>
+    <div
+      id="rotate-overlay"
+      class="rotate-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-hidden="true"
+      aria-labelledby="rotate-overlay-title"
+    ></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

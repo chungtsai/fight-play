@@ -1,4 +1,10 @@
 import Phaser from "phaser";
+import {
+  CHARACTER_LIST,
+  DEFAULT_P1_CHAR_ID,
+  DEFAULT_P2_CHAR_ID,
+  getCharacterConfig
+} from "../config/charactersConfig.js";
 import { GAME_HEIGHT, GAME_WIDTH, ITEM_CONFIG } from "../config/combatConfig.js";
 import {
   DIFFICULTY_PRESETS,
@@ -11,12 +17,16 @@ import {
 import { HitFeelSystem } from "../systems/HitFeelSystem.js";
 import { CombatSystem } from "../systems/CombatSystem.js";
 import { DropSystem } from "../systems/DropSystem.js";
+import { PartnerAI } from "../systems/PartnerAI.js";
 import { Player } from "../entities/Player.js";
 import { Enemy } from "../entities/Enemy.js";
 import { DestructibleProp } from "../entities/DestructibleProp.js";
 
+const VALID_P2_MODES = new Set(["off", "cpu", "player"]);
+
 /**
- * Main 2.5D beat-'em-up gameplay scene supporting 5 full stages, 4 difficulty presets,
+ * Main 2.5D beat-'em-up gameplay scene supporting 4 unique playable fighters,
+ * 1P / 2P CPU Partner / 2P Human Co-Op, 5 full stages, 4 difficulty presets,
  * multi-life respawn, pause/resume, weather VFX, and multi-phase bosses.
  */
 export class StreetScene extends Phaser.Scene {
@@ -28,7 +38,21 @@ export class StreetScene extends Phaser.Scene {
     this.stageIndex = Math.max(0, Math.min(STAGES.length - 1, Number(data?.stageIndex) || 0));
     this.difficultyKey = DIFFICULTY_PRESETS[data?.difficultyKey] ? data.difficultyKey : "normal";
     this.campaignScore = Number(data?.campaignScore) || 0;
+
+    this.p1CharId = getCharacterConfig(data?.p1CharId || DEFAULT_P1_CHAR_ID).id;
+    this.p2Mode = VALID_P2_MODES.has(data?.p2Mode) ? data.p2Mode : "off";
+    this.p2CharId = getCharacterConfig(data?.p2CharId || DEFAULT_P2_CHAR_ID).id;
+
     this.runtimeCfg = buildStageRuntimeConfig(this.stageIndex, this.difficultyKey);
+    if (this.p2Mode !== "off") {
+      this.runtimeCfg.scaling.hpMult = Number((this.runtimeCfg.scaling.hpMult * 1.22).toFixed(2));
+      this.runtimeCfg.scaling.maxAttackTokens = (this.runtimeCfg.scaling.maxAttackTokens || 2) + 1;
+      this.runtimeCfg.zones = this.runtimeCfg.zones.map((z) => ({
+        ...z,
+        maxConcurrent: Math.min(5, (z.maxConcurrent || 3) + 1)
+      }));
+    }
+
     this.worldWidth = this.runtimeCfg.worldWidth;
     this.arenaBounds = this.runtimeCfg.arenaBounds;
     this.stageZones = this.runtimeCfg.zones;
@@ -48,16 +72,19 @@ export class StreetScene extends Phaser.Scene {
     if (!this.textures.exists("bg-road")) {
       this.load.image("bg-road", assetUrl("assets/bg-road.png"));
     }
-    if (!this.textures.exists("hero-portrait")) {
-      this.load.image("hero-portrait", assetUrl("assets/hero-portrait.png"));
+
+    for (const charCfg of CHARACTER_LIST) {
+      if (!this.textures.exists(charCfg.portraitKey)) {
+        this.load.image(charCfg.portraitKey, assetUrl(charCfg.portraitPath));
+      }
+      if (!this.textures.exists(charCfg.spriteKey)) {
+        this.load.spritesheet(charCfg.spriteKey, assetUrl(charCfg.sheetPath), {
+          frameWidth: 128,
+          frameHeight: 128
+        });
+      }
     }
 
-    if (!this.textures.exists("hero")) {
-      this.load.spritesheet("hero", assetUrl("assets/hero-sheet.png"), {
-        frameWidth: 128,
-        frameHeight: 128
-      });
-    }
     if (!this.textures.exists("thug")) {
       this.load.spritesheet("thug", assetUrl("assets/thug-sheet.png"), {
         frameWidth: 128,
@@ -83,14 +110,17 @@ export class StreetScene extends Phaser.Scene {
     this.inputManager = this.game.registry.get("inputManager");
     this.touchControls = this.game.registry.get("touchControls");
 
+    this.inputManager?.setTwoPlayerHumanMode(this.p2Mode === "player");
+
     this.enemies = [];
     this.props = [];
+    this.players = [];
+    this.p2PartnerAI = null;
     this.score = this.campaignScore;
     this.boss = null;
     this.activeMidBoss = null;
     this.triggeredBossSummons = new Set();
     this.gameOver = false;
-    this.respawning = false;
     this.stageCleared = false;
     this.wasInSuperFlash = false;
 
@@ -110,16 +140,22 @@ export class StreetScene extends Phaser.Scene {
         this.score += pts;
       }
     });
-    this.combat = new CombatSystem(this, this.hitFeel, this.audio, {
-      onEnemyKilled: (enemy) => this.handleEnemyKilled(enemy),
-      onPlayerKilled: () => this.handlePlayerKilled(),
-      onJustGuard: () => {
-        this.stageStats.justGuardCount += 1;
+    this.combat = new CombatSystem(
+      this,
+      this.hitFeel,
+      this.audio,
+      {
+        onEnemyKilled: (enemy) => this.handleEnemyKilled(enemy),
+        onPlayerKilled: (player) => this.handlePlayerKilled(player),
+        onJustGuard: () => {
+          this.stageStats.justGuardCount += 1;
+        },
+        onPlayerDamaged: (dmg) => {
+          this.stageStats.damageTaken += dmg;
+        }
       },
-      onPlayerDamaged: (dmg) => {
-        this.stageStats.damageTaken += dmg;
-      }
-    });
+      this.inputManager
+    );
 
     this.createAnimations();
     this.drawNeonStreet();
@@ -132,15 +168,34 @@ export class StreetScene extends Phaser.Scene {
       this.arenaBounds.bottom - this.arenaBounds.top
     );
 
-    this.player = new Player(
-      this,
-      220,
-      405,
-      this.audio,
-      this.hitFeel,
-      this.inputManager,
-      { maxHealth: this.runtimeCfg.playerMaxHp }
-    );
+    const hasP2 = this.p2Mode !== "off";
+    const p1 = new Player(this, 220, hasP2 ? 385 : 405, this.audio, this.hitFeel, this.inputManager, {
+      maxHealth: this.runtimeCfg.playerMaxHp,
+      charId: this.p1CharId,
+      playerIndex: 0,
+      controlMode: "human",
+      lives: this.runtimeCfg.lives,
+      showPlayerTag: hasP2
+    });
+    this.player = p1;
+    this.players.push(p1);
+
+    this.p2Player = null;
+    if (hasP2) {
+      this.p2PartnerAI = new PartnerAI(this);
+      const p2 = new Player(this, 170, 435, this.audio, this.hitFeel, this.inputManager, {
+        maxHealth: this.runtimeCfg.playerMaxHp,
+        charId: this.p2CharId,
+        playerIndex: 1,
+        controlMode: this.p2Mode === "cpu" ? "cpu" : "human",
+        useAltTint: this.p2CharId === this.p1CharId,
+        lives: this.runtimeCfg.lives,
+        partnerAI: this.p2PartnerAI,
+        showPlayerTag: true
+      });
+      this.p2Player = p2;
+      this.players.push(p2);
+    }
 
     for (const propCfg of this.runtimeCfg.props) {
       this.props.push(
@@ -153,8 +208,9 @@ export class StreetScene extends Phaser.Scene {
       );
     }
 
+    this.cameraFocus = { x: this.player.x, y: GAME_HEIGHT / 2 };
     this.cameras.main.setBounds(0, 0, this.worldWidth, GAME_HEIGHT);
-    this.cameras.main.startFollow(this.player, true, 0.09, 0.09);
+    this.cameras.main.startFollow(this.cameraFocus, true, 0.1, 0.1);
 
     if (!this.scene.isActive("ui")) {
       this.scene.launch("ui");
@@ -169,8 +225,14 @@ export class StreetScene extends Phaser.Scene {
     const difficulty = this.runtimeCfg.difficulty;
     this.audio?.playBgm(stage.bgmKey, { loop: true });
 
+    const modeSuffix =
+      this.p2Mode === "cpu"
+        ? " • 2P 電腦夥伴同行"
+        : this.p2Mode === "player"
+          ? " • 2P 雙人協力"
+          : "";
     this.game.events.emit("hud:banner", {
-      text: `STAGE ${stage.id}/5 // ${stage.name}\n目標通關: ${difficulty.label}`,
+      text: `STAGE ${stage.id}/5 // ${stage.name}\n目標通關: ${difficulty.label}${modeSuffix}`,
       durationMs: 2400
     });
 
@@ -207,6 +269,22 @@ export class StreetScene extends Phaser.Scene {
       this.touchControls?.toggle();
       this.emitHudState();
     };
+    this.onToggleP2Control = () => {
+      if (this.p2Mode === "off" || !this.p2Player) return;
+      this.p2Mode = this.p2Mode === "cpu" ? "player" : "cpu";
+      this.inputManager?.setTwoPlayerHumanMode(this.p2Mode === "player");
+      this.p2Player.setControlMode(this.p2Mode === "cpu" ? "cpu" : "human", this.p2PartnerAI);
+      if (this.paused) {
+        this.game.events.emit("hud:pause", {
+          paused: true,
+          stageId: this.runtimeCfg.stage.id,
+          stageName: this.runtimeCfg.stage.name,
+          difficultyLabel: this.runtimeCfg.difficulty.label,
+          p2Mode: this.p2Mode
+        });
+      }
+      this.emitHudState();
+    };
 
     this.game.events.on("game:retryStage", this.onRetryStage);
     this.game.events.on("game:nextStage", this.onNextStage);
@@ -215,6 +293,7 @@ export class StreetScene extends Phaser.Scene {
     this.game.events.on("game:resume", this.onResume);
     this.game.events.on("game:toggleMute", this.onToggleMute);
     this.game.events.on("game:toggleTouch", this.onToggleTouch);
+    this.game.events.on("game:toggleP2Control", this.onToggleP2Control);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.input.off("pointerdown", this.onPointerDownUnlock);
@@ -227,6 +306,9 @@ export class StreetScene extends Phaser.Scene {
       this.game.events.off("game:resume", this.onResume);
       this.game.events.off("game:toggleMute", this.onToggleMute);
       this.game.events.off("game:toggleTouch", this.onToggleTouch);
+      this.game.events.off("game:toggleP2Control", this.onToggleP2Control);
+
+      this.inputManager?.setTwoPlayerHumanMode(false);
 
       if (this.paused) {
         this.paused = false;
@@ -246,7 +328,10 @@ export class StreetScene extends Phaser.Scene {
     this.scene.restart({
       stageIndex: this.stageIndex,
       difficultyKey: this.difficultyKey,
-      campaignScore: this.campaignScore
+      campaignScore: this.campaignScore,
+      p1CharId: this.p1CharId,
+      p2Mode: this.p2Mode,
+      p2CharId: this.p2CharId
     });
   }
 
@@ -261,7 +346,10 @@ export class StreetScene extends Phaser.Scene {
       this.scene.start("street", {
         stageIndex: this.stageIndex + 1,
         difficultyKey: this.difficultyKey,
-        campaignScore: this.score
+        campaignScore: this.score,
+        p1CharId: this.p1CharId,
+        p2Mode: this.p2Mode,
+        p2CharId: this.p2CharId
       });
     } else {
       this.returnToTitle();
@@ -274,6 +362,7 @@ export class StreetScene extends Phaser.Scene {
       this.physics?.world?.resume();
       this.tweens?.resumeAll();
     }
+    this.inputManager?.setTwoPlayerHumanMode(false);
     this.audio?.stopBgm?.(350);
     this.game.events.emit("hud:context", { inGameplay: false });
     if (this.scene.isActive("ui")) {
@@ -281,7 +370,10 @@ export class StreetScene extends Phaser.Scene {
     }
     this.scene.start("title", {
       stageIndex: this.stageIndex,
-      difficultyKey: this.difficultyKey
+      difficultyKey: this.difficultyKey,
+      p1CharId: this.p1CharId,
+      p2Mode: this.p2Mode,
+      p2CharId: this.p2CharId
     });
   }
 
@@ -297,7 +389,8 @@ export class StreetScene extends Phaser.Scene {
         paused: true,
         stageId: this.runtimeCfg.stage.id,
         stageName: this.runtimeCfg.stage.name,
-        difficultyLabel: this.runtimeCfg.difficulty.label
+        difficultyLabel: this.runtimeCfg.difficulty.label,
+        p2Mode: this.p2Mode
       });
     } else {
       this.physics.world.resume();
@@ -308,13 +401,15 @@ export class StreetScene extends Phaser.Scene {
   }
 
   createAnimations() {
-    if (!this.anims.exists("hero-walk")) {
-      this.anims.create({
-        key: "hero-walk",
-        frames: this.anims.generateFrameNumbers("hero", { start: 0, end: 1 }),
-        frameRate: 7,
-        repeat: -1
-      });
+    for (const charCfg of CHARACTER_LIST) {
+      if (!this.anims.exists(charCfg.walkAnimKey)) {
+        this.anims.create({
+          key: charCfg.walkAnimKey,
+          frames: this.anims.generateFrameNumbers(charCfg.spriteKey, { start: 0, end: 1 }),
+          frameRate: 7,
+          repeat: -1
+        });
+      }
     }
     if (!this.anims.exists("thug-walk")) {
       this.anims.create({
@@ -337,7 +432,6 @@ export class StreetScene extends Phaser.Scene {
   drawNeonStreet() {
     const palette = this.runtimeCfg.stage.palette || {};
 
-    // L0: Distant neon skyline & moon (parallax 0.18)
     this.bgSky = this.add
       .tileSprite(0, 0, GAME_WIDTH, 280, "bg-sky")
       .setOrigin(0, 0)
@@ -347,7 +441,6 @@ export class StreetScene extends Phaser.Scene {
       this.bgSky.setTint(palette.skyTint);
     }
 
-    // L1: Midground night-market shops, lanterns & neon signs (parallax 0.72)
     this.bgShops = this.add
       .tileSprite(0, 64, GAME_WIDTH, 265, "bg-shops")
       .setOrigin(0, 0)
@@ -357,7 +450,6 @@ export class StreetScene extends Phaser.Scene {
       this.bgShops.setTint(palette.shopsTint);
     }
 
-    // L2: Playable wet cracked asphalt street with neon puddle reflections (scroll 1.0)
     this.bgRoad = this.add
       .tileSprite(0, 302, GAME_WIDTH, 240, "bg-road")
       .setOrigin(0, 0)
@@ -367,7 +459,6 @@ export class StreetScene extends Phaser.Scene {
       this.bgRoad.setTint(palette.roadTint);
     }
 
-    // Subtle atmospheric stage ambient color overlay
     if (palette.ambientColor !== undefined && palette.ambientAlpha > 0) {
       this.add
         .rectangle(
@@ -382,12 +473,10 @@ export class StreetScene extends Phaser.Scene {
         .setDepth(2.4);
     }
 
-    // Subtle atmospheric contrast strip behind fighters so sprites pop cleanly
     const contrastStrip = this.add.graphics().setScrollFactor(0).setDepth(2.5);
     contrastStrip.fillGradientStyle(0x020617, 0x020617, 0x020617, 0x020617, 0.35, 0.35, 0, 0);
     contrastStrip.fillRect(0, 295, GAME_WIDTH, 60);
 
-    // L4: Foreground passing streetlamp silhouettes (parallax 1.22)
     const fg = this.add.graphics().setScrollFactor(1.22).setDepth(820);
     fg.fillStyle(0x020617, 0.42);
     for (let x = 320; x < this.worldWidth * 1.25; x += 680) {
@@ -395,7 +484,6 @@ export class StreetScene extends Phaser.Scene {
       fg.fillRect(x - 16, 42, 46, 8);
     }
 
-    // Zone wall markers along the stage street
     const zoneMarkers = this.add.graphics().setDepth(3);
     for (const zone of this.stageZones) {
       const markerX = Math.max(28, zone.lockMinX + 24);
@@ -490,6 +578,42 @@ export class StreetScene extends Phaser.Scene {
     }
   }
 
+  _getAlivePlayers() {
+    return this.players.filter((p) => p && p.isAlive());
+  }
+
+  _getLeadPlayerX() {
+    const alive = this._getAlivePlayers();
+    if (!alive.length) return this.player?.x || 0;
+    return Math.max(...alive.map((p) => p.x));
+  }
+
+  _getPrimaryTargetForSpawn() {
+    const alive = this._getAlivePlayers();
+    return alive[0] || this.player;
+  }
+
+  _updateCameraFocusAndLeash() {
+    const alive = this._getAlivePlayers();
+    if (alive.length > 0 && this.cameraFocus) {
+      const avgX = alive.reduce((sum, p) => sum + p.x, 0) / alive.length;
+      this.cameraFocus.x = avgX;
+      this.cameraFocus.y = GAME_HEIGHT / 2;
+    }
+
+    if (this.players.length > 1 && this.zoneState === "ADVANCING") {
+      const cam = this.cameras.main;
+      const minScreenX = Math.max(this.arenaBounds.left + 28, cam.scrollX + 34);
+      const maxScreenX = Math.min(this.arenaBounds.right - 28, cam.scrollX + GAME_WIDTH - 34);
+      if (maxScreenX > minScreenX + 40) {
+        for (const p of alive) {
+          if (p.x < minScreenX) p.x = minScreenX;
+          else if (p.x > maxScreenX) p.x = maxScreenX;
+        }
+      }
+    }
+  }
+
   getCurrentZone() {
     return this.stageZones[this.currentZoneIndex] || null;
   }
@@ -498,7 +622,7 @@ export class StreetScene extends Phaser.Scene {
     if (this.gameOver || this.stageCleared || this.zoneState !== "ADVANCING") return;
     const zone = this.getCurrentZone();
     if (!zone) return;
-    if (this.player.x >= zone.triggerX) {
+    if (this._getLeadPlayerX() >= zone.triggerX) {
       this.enterZone(zone);
     }
   }
@@ -507,6 +631,12 @@ export class StreetScene extends Phaser.Scene {
     this.zoneState = "LOCKED";
     const boundLeft = Math.max(this.arenaBounds.left, zone.lockMinX);
     const boundRight = Math.min(this.arenaBounds.right, zone.lockMaxX);
+
+    // Pull any trailing partner cleanly inside the locked zone bounds
+    for (const p of this.players) {
+      if (!p) continue;
+      p.x = Phaser.Math.Clamp(p.x, boundLeft + 28, boundRight - 28);
+    }
 
     this.physics.world.setBounds(
       boundLeft,
@@ -550,11 +680,14 @@ export class StreetScene extends Phaser.Scene {
   spawnZoneEnemy(enemyType, zone) {
     const boundLeft = Math.max(this.arenaBounds.left, zone.lockMinX);
     const boundRight = Math.min(this.arenaBounds.right, zone.lockMaxX);
+    const refPlayer = this._getPrimaryTargetForSpawn();
 
     if (enemyType === this.runtimeCfg.stage.bossId) {
       const spawnX = Math.min(boundRight - 70, zone.lockMaxX - 100);
       const boss = new Enemy(this, spawnX, 405, enemyType, this.audio, this.hitFeel, {
         customCfg: this.runtimeCfg.bossCfg,
+        applyScaling: this.p2Mode !== "off",
+        scaling: this.p2Mode !== "off" ? { hpMult: 1.25, dmgMult: 1, speedMult: 1 } : null,
         onPhaseChange: (b, phase) => this.handleBossPhaseChange(b, phase)
       });
       boss.countsForZone = true;
@@ -567,14 +700,16 @@ export class StreetScene extends Phaser.Scene {
     const leftX = boundLeft + Phaser.Math.Between(18, 44);
     const rightX = boundRight - Phaser.Math.Between(18, 44);
     let spawnX = Math.random() < 0.5 ? leftX : rightX;
-    if (Math.abs(spawnX - this.player.x) < 170) {
+    if (refPlayer && Math.abs(spawnX - refPlayer.x) < 170) {
       spawnX = spawnX === leftX ? rightX : leftX;
     }
     const spawnY = Phaser.Math.Between(this.arenaBounds.top + 32, this.arenaBounds.bottom - 24);
 
     if (enemyType === this.runtimeCfg.stage.midBossId) {
       const midBoss = new Enemy(this, spawnX, spawnY, enemyType, this.audio, this.hitFeel, {
-        customCfg: this.runtimeCfg.midBossCfg
+        customCfg: this.runtimeCfg.midBossCfg,
+        applyScaling: this.p2Mode !== "off",
+        scaling: this.p2Mode !== "off" ? { hpMult: 1.22, dmgMult: 1, speedMult: 1 } : null
       });
       midBoss.countsForZone = true;
       this.activeMidBoss = midBoss;
@@ -626,6 +761,7 @@ export class StreetScene extends Phaser.Scene {
     const zone = this.getCurrentZone();
     const minX = (zone ? Math.max(this.arenaBounds.left, zone.lockMinX) : this.arenaBounds.left) + 30;
     const maxX = (zone ? Math.min(this.arenaBounds.right, zone.lockMaxX) : this.arenaBounds.right) - 30;
+    const refPlayer = this._getPrimaryTargetForSpawn();
 
     summons.forEach((summon, idx) => {
       if (this.triggeredBossSummons.has(idx)) return;
@@ -636,7 +772,7 @@ export class StreetScene extends Phaser.Scene {
       adds.forEach((addType, addIdx) => {
         const dir = addIdx % 2 === 0 ? -1 : 1;
         const offset = dir * (200 + addIdx * 45);
-        const sx = Phaser.Math.Clamp(this.player.x + offset, minX, maxX);
+        const sx = Phaser.Math.Clamp((refPlayer?.x || this.boss.x) + offset, minX, maxX);
         const sy = Phaser.Math.Between(this.arenaBounds.top + 35, this.arenaBounds.bottom - 25);
         const add = new Enemy(this, sx, sy, addType, this.audio, this.hitFeel, {
           scaling: this.runtimeCfg.scaling
@@ -683,9 +819,11 @@ export class StreetScene extends Phaser.Scene {
         if (!this.sys.isActive()) return;
         const clearTimeMs = Math.max(1000, Math.round(this.elapsedMs));
         const parTimeMs = this.runtimeCfg.parTimeMs;
+        const alive = this._getAlivePlayers();
+        const gradePlayer = this.player.isAlive() ? this.player : alive[0] || this.player;
         const gradeResult = calculateStageGradeV2({
-          remainingHp: this.player.health,
-          maxHp: this.player.maxHealth,
+          remainingHp: gradePlayer.health,
+          maxHp: gradePlayer.maxHealth,
           maxCombo: this.hitFeel.maxCombo,
           clearTimeMs,
           parTimeMs,
@@ -702,6 +840,8 @@ export class StreetScene extends Phaser.Scene {
           this.score
         );
 
+        const totalRemainingLives = this.players.reduce((sum, p) => sum + (p?.lives || 0), 0);
+
         this.game.events.emit("hud:context", { inGameplay: false });
         this.game.events.emit("hud:clear", {
           stageId: this.runtimeCfg.stage.id,
@@ -716,18 +856,21 @@ export class StreetScene extends Phaser.Scene {
           parTimeMs,
           maxCombo: this.hitFeel.maxCombo,
           justGuardCount: this.stageStats.justGuardCount,
-          remainingHp: this.player.health,
-          maxHp: this.player.maxHealth,
-          livesRemaining: this.lives,
+          remainingHp: gradePlayer.health,
+          maxHp: gradePlayer.maxHealth,
+          livesRemaining: totalRemainingLives,
           livesLost: this.livesLost,
           damageTaken: this.stageStats.damageTaken,
+          p1CharName: this.player.charConfig.name,
+          p2CharName: this.p2Player ? this.p2Player.charConfig.name : null,
+          p2Mode: this.p2Mode,
           ...gradeResult
         });
       });
       return;
     }
 
-    this.dropSystem.onEnemyKilled(enemy, this.player);
+    this.dropSystem.onEnemyKilled(enemy, this.players);
 
     const zone = this.getCurrentZone();
     if (this.zoneState === "LOCKED" && zone) {
@@ -738,65 +881,119 @@ export class StreetScene extends Phaser.Scene {
     }
   }
 
-  handlePlayerKilled() {
-    if (this.respawning || this.gameOver || this.stageCleared) return;
+  handlePlayerKilled(killedPlayer = this.player) {
+    if (!killedPlayer || killedPlayer.respawning || this.gameOver || this.stageCleared) return;
 
-    if (this.lives > 1) {
-      this.lives -= 1;
+    const tag =
+      killedPlayer.playerIndex === 0 ? "1P" : killedPlayer.controlMode === "cpu" ? "CPU" : "2P";
+
+    if (killedPlayer.lives > 1) {
+      killedPlayer.lives -= 1;
+      if (killedPlayer === this.player) {
+        this.lives = killedPlayer.lives;
+      }
       this.livesLost += 1;
-      this.respawning = true;
+      killedPlayer.respawning = true;
       this.game.events.emit("hud:banner", {
-        text: `生命 -1！剩餘生命 ×${this.lives}`,
+        text: `${tag} 生命 -1！剩餘生命 ×${killedPlayer.lives}`,
         durationMs: 1200
       });
 
       this.time.delayedCall(1100, () => {
         if (!this.sys.isActive() || this.stageCleared) return;
-        this.respawning = false;
-        this.gameOver = false;
-        if (typeof this.player.respawnInPlace === "function") {
-          this.player.respawnInPlace(this.time.now);
-        } else {
-          this.player.health = this.player.maxHealth;
-          this.player.guardGauge = this.player.maxGuard;
-          this.player.state = "IDLE";
-          this.player.wakeupUntil = this.time.now + 1500;
-        }
+        killedPlayer.respawning = false;
+        const aliveTeammate = this.players.find((p) => p && p !== killedPlayer && p.isAlive());
+        const zone = this.getCurrentZone();
+        const minX =
+          this.zoneState === "LOCKED" && zone
+            ? Math.max(this.arenaBounds.left, zone.lockMinX) + 32
+            : this.arenaBounds.left + 32;
+        const maxX =
+          this.zoneState === "LOCKED" && zone
+            ? Math.min(this.arenaBounds.right, zone.lockMaxX) - 32
+            : this.arenaBounds.right - 32;
+        const spawnPos = aliveTeammate
+          ? {
+              x: Phaser.Math.Clamp(aliveTeammate.x - aliveTeammate.facing * 42, minX, maxX),
+              y: Phaser.Math.Clamp(
+                aliveTeammate.y + 20,
+                this.arenaBounds.top + 16,
+                this.arenaBounds.bottom - 16
+              )
+            }
+          : {
+              x: Phaser.Math.Clamp(killedPlayer.x, minX, maxX),
+              y: Phaser.Math.Clamp(
+                killedPlayer.y,
+                this.arenaBounds.top + 16,
+                this.arenaBounds.bottom - 16
+              )
+            };
+        killedPlayer.respawnInPlace(this.time.now, spawnPos);
       });
       return;
     }
 
-    this.lives = 0;
-    this.gameOver = true;
-    this.game.events.emit("hud:context", { inGameplay: false });
-    this.game.events.emit("hud:gameover", {
-      stageIndex: this.stageIndex,
-      stageId: this.runtimeCfg.stage.id,
-      stageName: this.runtimeCfg.stage.name,
-      score: this.score
-    });
+    killedPlayer.lives = 0;
+    if (killedPlayer === this.player) {
+      this.lives = 0;
+    }
+
+    const allOut = this.players.every((p) => !p || (!p.isAlive() && p.lives <= 0 && !p.respawning));
+    if (allOut) {
+      this.gameOver = true;
+      this.game.events.emit("hud:context", { inGameplay: false });
+      this.game.events.emit("hud:gameover", {
+        stageIndex: this.stageIndex,
+        stageId: this.runtimeCfg.stage.id,
+        stageName: this.runtimeCfg.stage.name,
+        score: this.score
+      });
+    } else {
+      this.game.events.emit("hud:banner", {
+        text: `${tag} 戰力耗盡！`,
+        durationMs: 1400
+      });
+    }
   }
 
   assignAttackTokens() {
+    const alivePlayers = this._getAlivePlayers();
+    if (!alivePlayers.length) return new Set();
+
+    const distToNearestPlayer = (enemy) => {
+      let minDist = Infinity;
+      for (const p of alivePlayers) {
+        const d = Phaser.Math.Distance.Between(p.x, p.y, enemy.x, enemy.y);
+        if (d < minDist) minDist = d;
+      }
+      return minDist;
+    };
+
     const candidates = this.enemies
       .filter((e) => e.canReceiveAttackToken())
-      .sort(
-        (a, b) =>
-          Phaser.Math.Distance.Between(this.player.x, this.player.y, a.x, a.y) -
-          Phaser.Math.Distance.Between(this.player.x, this.player.y, b.x, b.y)
-      );
+      .sort((a, b) => distToNearestPlayer(a) - distToNearestPlayer(b));
 
     return new Set(candidates.slice(0, this.runtimeCfg.scaling.maxAttackTokens));
   }
 
   update(time, delta) {
-    const input = this.inputManager ? this.inputManager.update(time) : null;
+    if (this.inputManager) {
+      this.inputManager.update(time);
+    }
+    const inputP1 = this.inputManager ? this.inputManager.getState(0) : null;
+    const inputP2 = this.inputManager ? this.inputManager.getState(1) : null;
 
-    if (input?.justPressed?.pause && !this.gameOver && !this.stageCleared) {
+    if ((inputP1?.justPressed?.pause || inputP2?.justPressed?.pause) && !this.gameOver && !this.stageCleared) {
       this.setPaused(!this.paused);
     }
 
-    if (input?.justPressed?.restart && !this.paused && !this.gameOver && !this.stageCleared) {
+    if (
+      (inputP1?.justPressed?.restart || inputP2?.justPressed?.restart) &&
+      !this.paused &&
+      !this.gameOver &&
+      !this.stageCleared
+    ) {
       this.restartCurrentStage();
       return;
     }
@@ -810,7 +1007,6 @@ export class StreetScene extends Phaser.Scene {
       this.elapsedMs += delta;
     }
 
-    // Sync 5-layer parallax scrolling with camera
     const sx = this.cameras.main.scrollX;
     if (this.bgSky) this.bgSky.tilePositionX = sx * 0.18;
     if (this.bgShops) this.bgShops.tilePositionX = sx * 0.72;
@@ -821,12 +1017,13 @@ export class StreetScene extends Phaser.Scene {
     this.enemies = this.enemies.filter((e) => e.active);
     this.props = this.props.filter((p) => p.active);
     this.hitFeel.updateComboTimer(delta);
-    this.dropSystem.update(delta, this.player, time);
+    this.dropSystem.update(delta, this.players, time);
 
     const { frozen } = this.hitFeel.consumeHitstop(delta);
     if (frozen) {
-      // Freeze active fighter physics & anims while camera shake and VFX run
-      this.player.body.setVelocity(0, 0);
+      for (const p of this.players) {
+        if (p?.body) p.body.setVelocity(0, 0);
+      }
       for (const enemy of this.enemies) {
         if (enemy.body) enemy.body.setVelocity(0, 0);
       }
@@ -834,35 +1031,51 @@ export class StreetScene extends Phaser.Scene {
       return;
     }
 
-    this.player.update(delta, time);
+    const aiContext = {
+      players: this.players,
+      enemies: this.enemies,
+      items: this.dropSystem.items,
+      zoneState: this.zoneState,
+      arenaBounds: this.arenaBounds
+    };
+
+    for (const p of this.players) {
+      if (p?.active) {
+        p.update(delta, time, aiContext);
+      }
+    }
+
+    this._updateCameraFocusAndLeash();
     this.checkZoneProgression();
 
-    const inSuperFlash = this.player.isInSuperFlash();
+    const inSuperFlash = this.players.some((p) => p && p.isAlive() && p.isInSuperFlash());
     if (inSuperFlash && !this.wasInSuperFlash) {
       this.audio?.duckBgm?.(0.25, 1000);
     }
     this.wasInSuperFlash = inSuperFlash;
 
     if (inSuperFlash) {
-      // Freeze enemies during dramatic Super Art Flash spotlight
       for (const enemy of this.enemies) {
         if (enemy.body) enemy.body.setVelocity(0, 0);
       }
     } else {
       const tokenHolders = this.assignAttackTokens();
       for (const enemy of this.enemies) {
-        enemy.updateAI(delta, time, this.player, tokenHolders.has(enemy));
+        enemy.updateAI(delta, time, this.players, tokenHolders.has(enemy));
       }
     }
 
     if (!this.gameOver && !this.stageCleared) {
-      this.combat.resolvePlayerAttack(this.player, this.enemies, this.props, time);
-      for (const hitSpec of this.player.consumeSkillHitEvents()) {
-        this.combat.resolvePlayerSkillHit(this.player, this.enemies, this.props, hitSpec, time);
+      for (const p of this.players) {
+        if (!p || !p.isAlive()) continue;
+        this.combat.resolvePlayerAttack(p, this.enemies, this.props, time);
+        for (const hitSpec of p.consumeSkillHitEvents()) {
+          this.combat.resolvePlayerSkillHit(p, this.enemies, this.props, hitSpec, time);
+        }
       }
       this.combat.resolveBowlingCollisions(this.enemies);
       if (!inSuperFlash) {
-        this.combat.resolveEnemyAttacks(this.enemies, this.player, time);
+        this.combat.resolveEnemyAttacks(this.enemies, this.players, time);
       }
       this.checkBossReinforcements();
     }
@@ -870,10 +1083,39 @@ export class StreetScene extends Phaser.Scene {
     this.emitHudState();
   }
 
+  _buildPlayerHudPayload(player) {
+    if (!player) return null;
+    return {
+      charId: player.charConfig.id,
+      charName: player.charConfig.shortName,
+      fullName: player.charConfig.name,
+      portraitKey: player.charConfig.portraitKey,
+      accentColor: player.charConfig.accentColor,
+      accentHex: player.charConfig.accentHex,
+      controlMode: player.controlMode,
+      lives: player.lives,
+      hp: player.health,
+      maxHp: player.maxHealth,
+      guard: player.guardGauge,
+      maxGuard: player.maxGuard,
+      guardBroken: player.state === "GUARD_BREAK",
+      meter: player.meter,
+      maxMeter: player.maxMeter,
+      nunchaku: player.hasNunchaku()
+        ? {
+            remainingMs: player.weaponRemainingMs,
+            durationMs: ITEM_CONFIG.nunchaku.durationMs
+          }
+        : null
+    };
+  }
+
   emitHudState() {
     const zone = this.getCurrentZone();
     const lastZone = this.stageZones[this.stageZones.length - 1];
     const bossCfg = this.runtimeCfg.bossCfg;
+    const p1Hud = this._buildPlayerHudPayload(this.player);
+    const p2Hud = this._buildPlayerHudPayload(this.p2Player);
 
     this.game.events.emit("hud:state", {
       hp: this.player.health,
@@ -883,16 +1125,14 @@ export class StreetScene extends Phaser.Scene {
       guardBroken: this.player.state === "GUARD_BREAK",
       meter: this.player.meter,
       maxMeter: this.player.maxMeter,
-      nunchaku: this.player.hasNunchaku()
-        ? {
-            remainingMs: this.player.weaponRemainingMs,
-            durationMs: ITEM_CONFIG.nunchaku.durationMs
-          }
-        : null,
+      nunchaku: p1Hud?.nunchaku || null,
+      lives: this.player.lives,
+      maxLives: this.runtimeCfg.lives,
+      p1: p1Hud,
+      p2: p2Hud,
+      p2Mode: this.p2Mode,
       score: this.score,
       elapsedMs: this.elapsedMs,
-      lives: this.lives,
-      maxLives: this.runtimeCfg.lives,
       stage: {
         id: this.runtimeCfg.stage.id,
         total: STAGES.length,

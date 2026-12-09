@@ -128,7 +128,8 @@ export class HitFeelSystem {
     const gfx = this.scene.add.graphics({ x, y });
     gfx.setDepth(y + 18);
     const isNunchaku = moveType.toLowerCase().includes("nunchaku");
-    const isKick = moveType.toLowerCase().includes("kick") || moveType === "sweep";
+    const isKick =
+      moveType.toLowerCase().includes("kick") || moveType.toLowerCase().includes("sweep");
     const radius = isNunchaku ? 56 : isKick ? 52 : 40;
     const startAngle = facing > 0 ? -0.95 : Math.PI - 0.55;
     const endAngle = facing > 0 ? 0.55 : Math.PI + 0.95;
@@ -276,7 +277,7 @@ export class HitFeelSystem {
   /**
    * Dramatic full-screen dark spotlight overlay + radiant burst + 1.06x zoom for Super Art startup.
    */
-  playSuperFlashOverlay(playerX, playerY, titleText, durationMs = 350) {
+  playSuperFlashOverlay(playerX, playerY, titleText, durationMs = 350, accentColor = 0xfacc15) {
     const cam = this.scene.cameras?.main;
     if (cam) {
       this.scene.tweens.killTweensOf(cam);
@@ -308,11 +309,11 @@ export class HitFeelSystem {
       .setScrollFactor(0)
       .setDepth(830);
     const bannerTopLine = this.scene.add
-      .rectangle(GAME_WIDTH / 2, 131, GAME_WIDTH, 3, 0xfacc15, 0.95)
+      .rectangle(GAME_WIDTH / 2, 131, GAME_WIDTH, 3, accentColor, 0.95)
       .setScrollFactor(0)
       .setDepth(831);
     const bannerBottomLine = this.scene.add
-      .rectangle(GAME_WIDTH / 2, 189, GAME_WIDTH, 3, 0xf97316, 0.95)
+      .rectangle(GAME_WIDTH / 2, 189, GAME_WIDTH, 3, accentColor, 0.95)
       .setScrollFactor(0)
       .setDepth(831);
 
@@ -322,7 +323,7 @@ export class HitFeelSystem {
         fontSize: "28px",
         fontStyle: "bold",
         color: "#fef08a",
-        stroke: "#7c2d12",
+        stroke: "#0f172a",
         strokeThickness: 6
       })
       .setOrigin(0.5)
@@ -338,7 +339,7 @@ export class HitFeelSystem {
     });
 
     // Radiant burst rings around player in world space (tween scale, destroy on tween complete)
-    const ringColors = [0xfef08a, 0xf59e0b, 0xef4444];
+    const ringColors = [0xfef08a, accentColor, 0xffffff];
     ringColors.forEach((col, idx) => {
       const startRadius = 16 + idx * 14;
       const targetScale = (95 + idx * 35) / startRadius;
@@ -708,6 +709,224 @@ export class HitFeelSystem {
         alpha: 0,
         duration: 240 + Math.random() * 90,
         ease: "Cubic.easeOut",
+        onComplete: () => {
+          if (bolt.active) bolt.destroy();
+        }
+      });
+    }
+  }
+
+  /**
+   * Expanding heavy seismic shockwave rings + flying ground debris streaks (Gantetsu EX & Super).
+   * Uses scale/alpha tweens only (never tweens Arc.radius).
+   */
+  spawnGroundSlamWave(x, y, primaryColor = 0xf97316, scaleMult = 1.0) {
+    const depth = y + 32;
+
+    const outer = this.scene.add.ellipse(x, y - 2, 54, 20, primaryColor, 0.25);
+    outer.setStrokeStyle(4.5, 0xfef08a, 0.95);
+    outer.setDepth(depth);
+    this.scene.tweens.add({
+      targets: outer,
+      scaleX: 5.6 * scaleMult,
+      scaleY: 4.8 * scaleMult,
+      alpha: 0,
+      duration: 360,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        if (outer.active) outer.destroy();
+      }
+    });
+
+    const inner = this.scene.add.ellipse(x, y - 2, 34, 14, 0xfef08a, 0.22);
+    inner.setStrokeStyle(3, 0xffffff, 0.92);
+    inner.setDepth(depth + 1);
+    this.scene.tweens.add({
+      targets: inner,
+      scaleX: 4.2 * scaleMult,
+      scaleY: 3.4 * scaleMult,
+      alpha: 0,
+      duration: 280,
+      ease: "Quad.easeOut",
+      onComplete: () => {
+        if (inner.active) inner.destroy();
+      }
+    });
+
+    const count = Math.round(10 * scaleMult);
+    for (let i = 0; i < count; i += 1) {
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.22;
+      const distX = (85 + Math.random() * 65) * scaleMult;
+      const distY = (28 + Math.random() * 18) * scaleMult;
+      const chunk = this.scene.add.rectangle(
+        x,
+        y - 4,
+        12,
+        5,
+        i % 2 === 0 ? primaryColor : 0xfacc15
+      );
+      chunk.setRotation(angle);
+      chunk.setDepth(depth + 2);
+      this.scene.tweens.add({
+        targets: chunk,
+        x: x + Math.cos(angle) * distX,
+        y: y - 4 + Math.sin(angle) * distY,
+        scaleX: 0.3,
+        alpha: 0,
+        duration: 260 + Math.random() * 100,
+        ease: "Cubic.easeOut",
+        onComplete: () => {
+          if (chunk.active) chunk.destroy();
+        }
+      });
+    }
+  }
+
+  /**
+   * Fast glowing crescent wave traveling forward along the strike range (Saya chi palms).
+   */
+  spawnChiWave(x, y, facing = 1, rangeX = 150, color = 0xa855f7) {
+    const startX = x + facing * 22;
+    const endX = x + facing * Math.max(80, rangeX - 18);
+    const gfx = this.scene.add.graphics({ x: startX, y: y - 42 });
+    gfx.setDepth(y + 34);
+
+    const startAngle = facing > 0 ? -0.95 : Math.PI - 0.95;
+    const endAngle = facing > 0 ? 0.95 : Math.PI + 0.95;
+
+    gfx.lineStyle(10, color, 0.85);
+    gfx.beginPath();
+    gfx.arc(0, 0, 26, startAngle, endAngle, false);
+    gfx.strokePath();
+
+    gfx.lineStyle(4, 0x38bdf8, 0.95);
+    gfx.beginPath();
+    gfx.arc(0, 0, 22, startAngle + 0.1, endAngle - 0.1, false);
+    gfx.strokePath();
+
+    gfx.lineStyle(2, 0xffffff, 0.95);
+    gfx.beginPath();
+    gfx.arc(0, 0, 18, startAngle + 0.2, endAngle - 0.2, false);
+    gfx.strokePath();
+
+    this.scene.tweens.add({
+      targets: gfx,
+      x: endX,
+      scaleX: 1.35,
+      scaleY: 1.25,
+      alpha: 0,
+      duration: 210,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        if (gfx.active) gfx.destroy();
+      }
+    });
+  }
+
+  /**
+   * Intense horizontal energy beam bar + white inner core + focus rings (Saya EX Chi Cannon).
+   */
+  spawnChiBeam(x, y, facing = 1, length = 260, color = 0xa855f7) {
+    const originX = x + facing * 26;
+    const beamY = y - 44;
+    const depth = y + 40;
+
+    const outer = this.scene.add
+      .rectangle(originX, beamY, length, 24, color, 0.72)
+      .setOrigin(facing > 0 ? 0 : 1, 0.5)
+      .setDepth(depth);
+    const mid = this.scene.add
+      .rectangle(originX, beamY, length, 12, 0x38bdf8, 0.9)
+      .setOrigin(facing > 0 ? 0 : 1, 0.5)
+      .setDepth(depth + 1);
+    const core = this.scene.add
+      .rectangle(originX, beamY, length, 5, 0xffffff, 0.98)
+      .setOrigin(facing > 0 ? 0 : 1, 0.5)
+      .setDepth(depth + 2);
+
+    const muzzle = this.scene.add.ellipse(originX, beamY, 22, 34, 0x38bdf8, 0.45);
+    muzzle.setStrokeStyle(3, 0xffffff, 0.95);
+    muzzle.setDepth(depth + 3);
+
+    this.scene.tweens.add({
+      targets: [outer, mid, core],
+      scaleY: 0.15,
+      alpha: 0,
+      duration: 170,
+      ease: "Quad.easeOut",
+      onComplete: () => {
+        if (outer.active) outer.destroy();
+        if (mid.active) mid.destroy();
+        if (core.active) core.destroy();
+      }
+    });
+
+    this.scene.tweens.add({
+      targets: muzzle,
+      scaleX: 1.8,
+      scaleY: 1.6,
+      alpha: 0,
+      duration: 160,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        if (muzzle.active) muzzle.destroy();
+      }
+    });
+  }
+
+  /**
+   * Expanding 360° violet-cyan magic circle + vertical lightning bolts (Saya Super Nova Storm).
+   */
+  spawnAstralNova(x, y, isFinisher = false) {
+    const depth = y + 38;
+    const targetScaleX = isFinisher ? 6.8 : 5.0;
+    const targetScaleY = isFinisher ? 4.4 : 3.2;
+
+    const circle = this.scene.add.ellipse(
+      x,
+      y - 4,
+      64,
+      26,
+      isFinisher ? 0xa855f7 : 0x38bdf8,
+      0.22
+    );
+    circle.setStrokeStyle(isFinisher ? 5 : 3.5, isFinisher ? 0xfef08a : 0xc084fc, 0.95);
+    circle.setDepth(depth);
+    this.scene.tweens.add({
+      targets: circle,
+      scaleX: targetScaleX,
+      scaleY: targetScaleY,
+      alpha: 0,
+      duration: isFinisher ? 360 : 240,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        if (circle.active) circle.destroy();
+      }
+    });
+
+    const pillarCount = isFinisher ? 8 : 4;
+    for (let i = 0; i < pillarCount; i += 1) {
+      const angle = (Math.PI * 2 * i) / pillarCount + Math.random() * 0.4;
+      const distX = (isFinisher ? 155 : 110) * (0.45 + Math.random() * 0.55);
+      const distY = (isFinisher ? 52 : 36) * (0.45 + Math.random() * 0.55);
+      const px = x + Math.cos(angle) * distX;
+      const py = y - 6 + Math.sin(angle) * distY;
+
+      const bolt = this.scene.add.rectangle(
+        px,
+        py - 54,
+        isFinisher ? 10 : 6,
+        118,
+        i % 2 === 0 ? 0x38bdf8 : 0xe879f9,
+        0.9
+      );
+      bolt.setDepth(py + 42);
+      this.scene.tweens.add({
+        targets: bolt,
+        scaleX: 0.15,
+        alpha: 0,
+        duration: isFinisher ? 260 : 180,
+        ease: "Quad.easeOut",
         onComplete: () => {
           if (bolt.active) bolt.destroy();
         }
