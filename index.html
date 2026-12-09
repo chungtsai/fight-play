@@ -2,16 +2,19 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#111827" />
-    <title>街頭突圍 | Phaser 起步版</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0b1120" />
+    <title>街頭突圍：霓虹快打 | Street Brawler: Neon Rush</title>
   </head>
   <body>
     <main class="page">
       <header class="heading">
-        <p class="eyebrow">PHASER 2D BEAT 'EM UP</p>
-        <h1>街頭突圍</h1>
-        <p class="subtitle">打倒混混，迎戰關底魔王。</p>
+        <p class="eyebrow">PHASER 2D BEAT 'EM UP • 5 STAGES</p>
+        <h1>街頭突圍：霓虹快打</h1>
+        <p class="subtitle">橫跨 5 大霓虹街區、挑戰 5 位關底魔王，支援鍵盤、手把與行動觸控。</p>
       </header>
       <section class="game-shell" aria-label="街頭格鬥遊戲">
         <div id="game"></div>
@@ -23,9 +26,13 @@
         <span><kbd>L</kbd> / <kbd>C</kbd> / <kbd>Shift</kbd> 防禦・精準格擋</span>
         <span><kbd>U</kbd> / <kbd>Q</kbd> 小招（1 氣）</span>
         <span><kbd>I</kbd> / <kbd>E</kbd> 大招（2 氣）</span>
-        <span><kbd>R</kbd> 重新開始</span>
+        <span><kbd>Esc</kbd> / <kbd>P</kbd> 暫停</span>
+        <span><kbd>R</kbd> 重新開始本關</span>
+        <span><kbd>手把</kbd> 左搖桿/十字鍵移動・X/Y 拳踢・B EX・RT 大招・LB/RB 防禦</span>
+        <span><kbd>觸控搖桿</kbd> 行動裝置自動啟用，或於右上角 🕹️ 手動切換</span>
       </footer>
     </main>
+    <div id="touch-controls" class="touch-controls" aria-label="螢幕虛擬搖桿與操作按鈕"></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

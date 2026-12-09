@@ -555,4 +555,163 @@ export class HitFeelSystem {
       });
     }
   }
+
+  /**
+   * Afterimage flash & dash streak line for Boss Blink Strike.
+   * Uses scale/alpha tweens ONLY (never tweens Arc.radius).
+   */
+  spawnBlinkEffect(fromX, fromY, toX, toY, color = 0xc084fc) {
+    const depth = Math.max(fromY, toY) + 32;
+
+    const streak = this.scene.add.graphics();
+    streak.setDepth(depth);
+    streak.lineStyle(6, color, 0.78);
+    streak.beginPath();
+    streak.moveTo(fromX, fromY - 44);
+    streak.lineTo(toX, toY - 44);
+    streak.strokePath();
+
+    streak.lineStyle(2, 0xffffff, 0.9);
+    streak.beginPath();
+    streak.moveTo(fromX, fromY - 44);
+    streak.lineTo(toX, toY - 44);
+    streak.strokePath();
+
+    this.scene.tweens.add({
+      targets: streak,
+      alpha: 0,
+      duration: 220,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        if (streak.active) streak.destroy();
+      }
+    });
+
+    const pts = [
+      { x: fromX, y: fromY, startScale: 1.0, endScale: 0.4 },
+      { x: toX, y: toY, startScale: 0.65, endScale: 1.45 }
+    ];
+    for (const pt of pts) {
+      const ghost = this.scene.add.ellipse(pt.x, pt.y - 44, 42, 74, color, 0.45);
+      ghost.setStrokeStyle(2.5, 0xffffff, 0.85);
+      ghost.setDepth(pt.y + 34);
+      ghost.setScale(pt.startScale);
+      this.scene.tweens.add({
+        targets: ghost,
+        scaleX: pt.endScale,
+        scaleY: pt.endScale * 0.92,
+        alpha: 0,
+        duration: 240,
+        ease: "Quad.easeOut",
+        onComplete: () => {
+          if (ghost.active) ghost.destroy();
+        }
+      });
+    }
+  }
+
+  /**
+   * Spinning whirlwind ring VFX for Boss Whirlwind attack.
+   */
+  spawnBossWhirlwind(x, y, color = 0xc084fc) {
+    const gfx = this.scene.add.graphics({ x, y });
+    gfx.setDepth(y + 40);
+    const radius = 84;
+
+    gfx.lineStyle(8, color, 0.85);
+    gfx.beginPath();
+    gfx.arc(0, 0, radius, 0, Math.PI * 1.4, false);
+    gfx.strokePath();
+
+    gfx.lineStyle(4, 0x22d3ee, 0.9);
+    gfx.beginPath();
+    gfx.arc(0, 0, radius * 0.72, Math.PI * 0.5, Math.PI * 1.95, false);
+    gfx.strokePath();
+
+    gfx.lineStyle(2, 0xffffff, 0.95);
+    gfx.beginPath();
+    gfx.arc(0, 0, radius * 0.86, 0.15, Math.PI * 1.1, false);
+    gfx.strokePath();
+
+    this.scene.tweens.add({
+      targets: gfx,
+      angle: 320,
+      scaleX: 1.25,
+      scaleY: 0.65,
+      alpha: 0,
+      duration: 220,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        if (gfx.active) gfx.destroy();
+      }
+    });
+  }
+
+  /**
+   * Expanding electric yellow/cyan ring + sparks for Boss Thunder Nova.
+   * Uses scaleX/scaleY/alpha tweens ONLY (never tweens Arc.radius).
+   */
+  spawnThunderNova(x, y, isOuter = false) {
+    const depth = y + 36;
+    const targetScaleX = isOuter ? 6.8 : 4.6;
+    const targetScaleY = isOuter ? 4.4 : 3.1;
+
+    const ring = this.scene.add.ellipse(x, y - 4, 60, 24, 0xfacc15, 0.18);
+    ring.setStrokeStyle(isOuter ? 5 : 4, isOuter ? 0x22d3ee : 0xfacc15, 0.95);
+    ring.setDepth(depth);
+    this.scene.tweens.add({
+      targets: ring,
+      scaleX: targetScaleX,
+      scaleY: targetScaleY,
+      alpha: 0,
+      duration: isOuter ? 360 : 280,
+      ease: "Cubic.easeOut",
+      onComplete: () => {
+        if (ring.active) ring.destroy();
+      }
+    });
+
+    const core = this.scene.add.ellipse(x, y - 4, 40, 16, 0x38bdf8, 0.24);
+    core.setStrokeStyle(2.5, 0xffffff, 0.95);
+    core.setDepth(depth + 1);
+    this.scene.tweens.add({
+      targets: core,
+      scaleX: targetScaleX * 0.9,
+      scaleY: targetScaleY * 0.9,
+      alpha: 0,
+      duration: isOuter ? 310 : 240,
+      ease: "Quad.easeOut",
+      onComplete: () => {
+        if (core.active) core.destroy();
+      }
+    });
+
+    const sparkCount = isOuter ? 14 : 10;
+    for (let i = 0; i < sparkCount; i += 1) {
+      const angle = (Math.PI * 2 * i) / sparkCount + (Math.random() - 0.5) * 0.25;
+      const distX = (isOuter ? 145 : 95) + Math.random() * 55;
+      const distY = (isOuter ? 48 : 32) + Math.random() * 18;
+      const bolt = this.scene.add.rectangle(
+        x,
+        y - 6,
+        isOuter ? 16 : 12,
+        3.5,
+        i % 2 === 0 ? 0xfef08a : 0x22d3ee
+      );
+      bolt.setRotation(angle);
+      bolt.setDepth(depth + 2);
+      this.scene.tweens.add({
+        targets: bolt,
+        x: x + Math.cos(angle) * distX,
+        y: y - 6 + Math.sin(angle) * distY,
+        scaleX: 0.2,
+        alpha: 0,
+        duration: 240 + Math.random() * 90,
+        ease: "Cubic.easeOut",
+        onComplete: () => {
+          if (bolt.active) bolt.destroy();
+        }
+      });
+    }
+  }
 }

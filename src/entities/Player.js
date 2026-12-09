@@ -2,11 +2,12 @@ import Phaser from "phaser";
 import { ITEM_CONFIG, MOVES, PLAYER_CONFIG, SKILL_CONFIG } from "../config/combatConfig.js";
 
 export class Player extends Phaser.GameObjects.Container {
-  constructor(scene, x, y, audio, hitFeel) {
+  constructor(scene, x, y, audio, hitFeel, inputManager = null, options = {}) {
     super(scene, x, y);
     this.scene = scene;
     this.audio = audio;
     this.hitFeel = hitFeel;
+    this.inputManager = inputManager || scene?.game?.registry?.get("inputManager") || null;
 
     scene.add.existing(this);
     scene.physics.add.existing(this);
@@ -29,8 +30,8 @@ export class Player extends Phaser.GameObjects.Container {
     // Combat & resource state
     this.state = "IDLE";
     this.facing = 1;
-    this.health = PLAYER_CONFIG.maxHealth;
-    this.maxHealth = PLAYER_CONFIG.maxHealth;
+    this.maxHealth = options.maxHealth ?? PLAYER_CONFIG.maxHealth;
+    this.health = this.maxHealth;
     this.guardGauge = PLAYER_CONFIG.maxGuard;
     this.maxGuard = PLAYER_CONFIG.maxGuard;
     this.meter = 0;
@@ -74,27 +75,6 @@ export class Player extends Phaser.GameObjects.Container {
     this.vz = 0;
     this.knockbackVx = 0;
     this.bouncedOnce = false;
-
-    // Input setup
-    const kb = scene.input.keyboard;
-    this.cursors = kb.createCursorKeys();
-    this.keys = kb.addKeys({
-      W: Phaser.Input.Keyboard.KeyCodes.W,
-      A: Phaser.Input.Keyboard.KeyCodes.A,
-      S: Phaser.Input.Keyboard.KeyCodes.S,
-      D: Phaser.Input.Keyboard.KeyCodes.D,
-      J: Phaser.Input.Keyboard.KeyCodes.J,
-      K: Phaser.Input.Keyboard.KeyCodes.K,
-      L: Phaser.Input.Keyboard.KeyCodes.L,
-      Z: Phaser.Input.Keyboard.KeyCodes.Z,
-      X: Phaser.Input.Keyboard.KeyCodes.X,
-      C: Phaser.Input.Keyboard.KeyCodes.C,
-      U: Phaser.Input.Keyboard.KeyCodes.U,
-      Q: Phaser.Input.Keyboard.KeyCodes.Q,
-      I: Phaser.Input.Keyboard.KeyCodes.I,
-      E: Phaser.Input.Keyboard.KeyCodes.E,
-      SHIFT: Phaser.Input.Keyboard.KeyCodes.SHIFT
-    });
 
     this.setDepth(this.y);
   }
@@ -149,52 +129,91 @@ export class Player extends Phaser.GameObjects.Container {
     this.meter = Math.min(this.maxMeter, this.meter + amount);
   }
 
+  respawnInPlace(now = 0) {
+    this.health = this.maxHealth;
+    this.guardGauge = this.maxGuard;
+    this.state = "IDLE";
+    this.stateTimerMs = 0;
+    this.z = 0;
+    this.vz = 0;
+    this.knockbackVx = 0;
+    this.bouncedOnce = false;
+    this.currentMove = null;
+    this.bufferedAction = null;
+    this.wakeupUntil = now + 2200;
+    this.body.setVelocity(0, 0);
+    this.sprite.setAlpha(1);
+    this.sprite.setRotation(0);
+    this.sprite.setScale(this.baseScale);
+    this.sprite.x = 0;
+    this.sprite.y = 0;
+    this.shadow.setScale(1);
+    this.sprite.anims.stop();
+    this.sprite.setFrame(0);
+    this.hitFeel.spawnCycloneRing(this.x, this.y - 36, 72, false);
+    this.hitFeel.spawnFloatingText(this.x, this.y - 88, "REVIVE!", "parry");
+  }
+
   handleInput(now) {
-    if (!this.isAlive()) return;
+    if (!this.isAlive() || !this.inputManager) return;
 
-    const punchJustDown =
-      Phaser.Input.Keyboard.JustDown(this.keys.J) || Phaser.Input.Keyboard.JustDown(this.keys.Z);
-    const kickJustDown =
-      Phaser.Input.Keyboard.JustDown(this.keys.K) || Phaser.Input.Keyboard.JustDown(this.keys.X);
-    const exJustDown =
-      Phaser.Input.Keyboard.JustDown(this.keys.U) || Phaser.Input.Keyboard.JustDown(this.keys.Q);
-    const superJustDown =
-      Phaser.Input.Keyboard.JustDown(this.keys.I) || Phaser.Input.Keyboard.JustDown(this.keys.E);
-    const leftJustDown =
-      Phaser.Input.Keyboard.JustDown(this.keys.A) || Phaser.Input.Keyboard.JustDown(this.cursors.left);
-    const rightJustDown =
-      Phaser.Input.Keyboard.JustDown(this.keys.D) || Phaser.Input.Keyboard.JustDown(this.cursors.right);
+    this.inputManager.update(now);
+    const input = this.inputManager.getState();
+    const jp = input?.justPressed || {};
 
-    if (superJustDown) {
+    if (jp.punch || jp.kick || jp.ex || jp.super || jp.dash) {
       this.audio.unlock();
+    }
+
+    if (jp.super) {
       this.bufferedAction = "super";
       this.bufferExpiresAt = now + PLAYER_CONFIG.inputBufferMs;
-    } else if (exJustDown) {
-      this.audio.unlock();
+    } else if (jp.ex) {
       this.bufferedAction = "ex";
       this.bufferExpiresAt = now + PLAYER_CONFIG.inputBufferMs;
-    } else if (punchJustDown) {
-      this.audio.unlock();
+    } else if (jp.punch) {
       this.bufferedAction = "punch";
       this.bufferExpiresAt = now + PLAYER_CONFIG.inputBufferMs;
-    } else if (kickJustDown) {
-      this.audio.unlock();
+    } else if (jp.kick) {
       this.bufferedAction = "kick";
       this.bufferExpiresAt = now + PLAYER_CONFIG.inputBufferMs;
     }
 
-    // Double-tap left/right dash check
+    // Single-press dash or double-tap left/right dash check
     if (this.state === "IDLE" || this.state === "WALK") {
-      if (leftJustDown) {
+      if (jp.dash) {
+        const dir = Math.abs(input.moveX) > 0.25 ? Math.sign(input.moveX) : this.facing;
+        this.lastTapDir = 0;
+        this.startDash(dir);
+        this.inputManager?.rumble("light");
+        return;
+      }
+      if (jp.dashLeft) {
+        this.lastTapDir = 0;
+        this.startDash(-1);
+        this.inputManager?.rumble("light");
+        return;
+      }
+      if (jp.dashRight) {
+        this.lastTapDir = 0;
+        this.startDash(1);
+        this.inputManager?.rumble("light");
+        return;
+      }
+      if (jp.left) {
         if (this.lastTapDir === -1 && now - this.lastTapAt <= PLAYER_CONFIG.dashDoubleTapWindowMs) {
+          this.lastTapDir = 0;
           this.startDash(-1);
+          this.inputManager?.rumble("light");
           return;
         }
         this.lastTapDir = -1;
         this.lastTapAt = now;
-      } else if (rightJustDown) {
+      } else if (jp.right) {
         if (this.lastTapDir === 1 && now - this.lastTapAt <= PLAYER_CONFIG.dashDoubleTapWindowMs) {
+          this.lastTapDir = 0;
           this.startDash(1);
+          this.inputManager?.rumble("light");
           return;
         }
         this.lastTapDir = 1;
@@ -280,6 +299,7 @@ export class Player extends Phaser.GameObjects.Container {
     const skillName = this.hasNunchaku() ? SKILL_CONFIG.ex.nunchakuName : SKILL_CONFIG.ex.name;
     this.hitFeel.spawnFloatingText(this.x, this.y - 92, skillName, this.hasNunchaku() ? "buff" : "parry");
     this.audio.playExSkill();
+    this.inputManager?.rumble("medium");
   }
 
   startSuperArt(now) {
@@ -301,6 +321,7 @@ export class Player extends Phaser.GameObjects.Container {
     this.hitFeel.clearHitstop();
     this.hitFeel.playSuperFlashOverlay(this.x, this.y - 44, title, SKILL_CONFIG.super.flashMs);
     this.audio.playSuperFlash();
+    this.inputManager?.rumble("super");
   }
 
   consumeBufferedAction(now) {
@@ -337,6 +358,7 @@ export class Player extends Phaser.GameObjects.Container {
     this.hitFeel.spawnHitSparks(this.x + this.facing * 20, this.y - 46, this.facing, "parry");
     this.hitFeel.spawnFloatingText(this.x, this.y - 84, "JUST GUARD!", "parry");
     this.audio.playJustGuard();
+    this.inputManager?.rumble("parry");
   }
 
   triggerGuardBreak() {
@@ -347,6 +369,7 @@ export class Player extends Phaser.GameObjects.Container {
     this.hitFeel.flashEntity(this.sprite, 0xf87171, 200);
     this.hitFeel.spawnFloatingText(this.x, this.y - 84, "GUARD BREAK!", "guardBreak");
     this.audio.playGuardBreak();
+    this.inputManager?.rumble("heavy");
   }
 
   takeDirectHit(damage, dirX, knockdown = false, now = 0) {
@@ -356,6 +379,7 @@ export class Player extends Phaser.GameObjects.Container {
     this.hitFeel.resetCombo();
     this.hitFeel.flashEntity(this.sprite, 0xff7777, 160);
     this.hitFeel.spawnFloatingText(this.x, this.y - 78, `-${damage}`, "damage");
+    this.inputManager?.rumble("damage");
 
     if (this.health <= 0) {
       this.state = "DEAD";
@@ -435,8 +459,7 @@ export class Player extends Phaser.GameObjects.Container {
       this.sprite.setAlpha(1);
     }
 
-    const guardHeld =
-      this.keys.L.isDown || this.keys.C.isDown || this.keys.SHIFT.isDown;
+    const guardHeld = Boolean(this.inputManager?.getState()?.guardHeld);
 
     switch (this.state) {
       case "IDLE":
@@ -538,20 +561,18 @@ export class Player extends Phaser.GameObjects.Container {
   }
 
   updateMovement() {
-    const left = this.cursors.left.isDown || this.keys.A.isDown;
-    const right = this.cursors.right.isDown || this.keys.D.isDown;
-    const up = this.cursors.up.isDown || this.keys.W.isDown;
-    const down = this.cursors.down.isDown || this.keys.S.isDown;
+    const { moveX, moveY } = this.inputManager
+      ? this.inputManager.getState()
+      : { moveX: 0, moveY: 0 };
 
-    const x = Number(right) - Number(left);
-    const y = Number(down) - Number(up);
-
-    if (x !== 0 || y !== 0) {
+    const mag = Math.hypot(moveX, moveY);
+    if (mag > 0.05) {
       this.state = "WALK";
-      const dir = new Phaser.Math.Vector2(x, y).normalize();
-      this.body.setVelocity(dir.x * PLAYER_CONFIG.moveSpeedX, dir.y * PLAYER_CONFIG.moveSpeedY);
-      if (x !== 0) {
-        this.facing = x > 0 ? 1 : -1;
+      const nx = mag > 1 ? moveX / mag : moveX;
+      const ny = mag > 1 ? moveY / mag : moveY;
+      this.body.setVelocity(nx * PLAYER_CONFIG.moveSpeedX, ny * PLAYER_CONFIG.moveSpeedY);
+      if (Math.abs(nx) > 0.12) {
+        this.facing = nx > 0 ? 1 : -1;
         this.sprite.setFlipX(this.facing < 0);
       }
       this.sprite.anims.play("hero-walk", true);

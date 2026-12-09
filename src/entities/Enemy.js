@@ -1,13 +1,44 @@
 import Phaser from "phaser";
-import { ENEMY_CONFIG } from "../config/combatConfig.js";
+import { ARENA, ENEMY_CONFIG } from "../config/combatConfig.js";
+import { BOSS_CATALOG } from "../config/stagesConfig.js";
+
+const PHASE2_BOSS_MOVES = new Set(["groundSlam", "thunderNova"]);
 
 export class Enemy extends Phaser.GameObjects.Container {
-  constructor(scene, x, y, type, audio, hitFeel) {
+  constructor(scene, x, y, type, audio, hitFeel, options = {}) {
     super(scene, x, y);
     this.scene = scene;
     this.enemyType = type;
-    this.cfg = ENEMY_CONFIG[type];
-    this.isBoss = type === "boss";
+
+    const baseCfg =
+      options.customCfg || BOSS_CATALOG[type] || ENEMY_CONFIG[type] || ENEMY_CONFIG.thug;
+    this.cfg = {
+      ...baseCfg,
+      moveset: Array.isArray(baseCfg.moveset) ? [...baseCfg.moveset] : undefined,
+      phaseThresholds: Array.isArray(baseCfg.phaseThresholds)
+        ? [...baseCfg.phaseThresholds]
+        : undefined
+    };
+
+    this.isBoss = Boolean(this.cfg.isBoss || type === "boss");
+    this.isMidBoss = Boolean(this.cfg.isMidBoss);
+    this.onPhaseChange = typeof options.onPhaseChange === "function" ? options.onPhaseChange : null;
+
+    if (options.scaling && (!options.customCfg || options.applyScaling)) {
+      const hpMult = options.scaling.hpMult ?? 1;
+      const dmgMult = options.scaling.dmgMult ?? 1;
+      const speedMult = options.scaling.speedMult ?? 1;
+      const scaleInt = (val, mult) => (val != null ? Math.max(1, Math.round(val * mult)) : val);
+      this.cfg.hp = scaleInt(this.cfg.hp, hpMult);
+      this.cfg.damage = scaleInt(this.cfg.damage, dmgMult);
+      this.cfg.lightDamage = scaleInt(this.cfg.lightDamage, dmgMult);
+      this.cfg.heavyDamage = scaleInt(this.cfg.heavyDamage, dmgMult);
+      this.cfg.slamDamage = scaleInt(this.cfg.slamDamage, dmgMult);
+      this.cfg.speedX = scaleInt(this.cfg.speedX, speedMult);
+      this.cfg.speedY = scaleInt(this.cfg.speedY, speedMult);
+      this.cfg.score = scaleInt(this.cfg.score, hpMult);
+    }
+
     this.audio = audio;
     this.hitFeel = hitFeel;
 
@@ -70,13 +101,26 @@ export class Enemy extends Phaser.GameObjects.Container {
     this.nextAttackAt = 0;
     this.orbitAngleOffset = (Math.random() - 0.5) * 0.9;
     this.enraged = false;
+    this.phase = 1;
+    this.phaseThresholds = Array.isArray(this.cfg.phaseThresholds)
+      ? [...this.cfg.phaseThresholds]
+      : this.isBoss
+        ? [0.5]
+        : [];
+    this.totalPhases = this.phaseThresholds.length + 1;
 
     // Current attack metadata
     this.currentAttackKind = "normal";
     this.currentAttackUnblockable = false;
     this.currentAttackDamage = this.isBoss ? this.cfg.lightDamage : this.cfg.damage;
     this.currentAttackGuardCost = this.isBoss ? this.cfg.lightGuardCost : this.cfg.guardCost;
+    this.currentAttackRangeX = this.cfg.attackRangeX;
+    this.currentAttackRangeY = this.cfg.attackRangeY;
+    this.currentAttackIsRadial = false;
     this.attackDidConnect = false;
+    this.subHitsRemaining = 0;
+    this.subHitTimerMs = 0;
+    this.attackStepIndex = 0;
 
     // Knockdown & Bowling collision physics
     this.z = 0;
@@ -104,7 +148,11 @@ export class Enemy extends Phaser.GameObjects.Container {
   }
 
   hasSuperArmor() {
-    return Boolean(this.cfg.superArmorOnTelegraph && this.state === "TELEGRAPH");
+    if (this.state !== "TELEGRAPH") return false;
+    if (this.cfg.superArmorOnTelegraph) return true;
+    if (this.cfg.superArmorOnHeavy && this.currentAttackUnblockable) return true;
+    if (this.cfg.rageArmorPhase && this.phase >= this.cfg.rageArmorPhase) return true;
+    return false;
   }
 
   applyPlayerHit(damage, move, dirX, now, options = {}) {
@@ -117,15 +165,28 @@ export class Enemy extends Phaser.GameObjects.Container {
       this.hpBar.width = Math.max(0, 40 * (this.health / this.maxHealth));
     }
 
-    // Boss Phase 2 enrage at <= 50% HP
-    if (this.isBoss && !this.enraged && this.health > 0 && this.health <= this.maxHealth * 0.5) {
-      this.enraged = true;
-      this.sprite.baseTint = 0xff6b6b;
-      this.hitFeel.spawnFloatingText(this.x, this.y - 152, "狂暴覺醒！", "crit");
-      this.hitFeel.shake(7, 220);
+    // Multi-phase Boss progression
+    if (this.isBoss && this.health > 0 && this.phaseThresholds.length > 0) {
+      const ratio = this.health / this.maxHealth;
+      const targetPhase = 1 + this.phaseThresholds.filter((t) => ratio <= t).length;
+      if (targetPhase > this.phase) {
+        this.phase = targetPhase;
+        this.enraged = this.phase >= 2;
+        this.sprite.baseTint = this.phase >= 3 ? 0xf43f5e : 0xff6b6b;
+        this.sprite.setTint(this.sprite.baseTint);
+        this.hitFeel.spawnFloatingText(
+          this.x,
+          this.y - 152,
+          this.phase >= 3 ? "修羅終極狂暴！" : "狂暴覺醒！",
+          "crit"
+        );
+        this.hitFeel.shake(7, 220);
+        this.onPhaseChange?.(this, this.phase);
+      }
     }
 
     if (this.health <= 0) {
+      this.subHitsRemaining = 0;
       this.telegraphGfx.clear();
       this.warnText.setText("");
       this.hitFeel.flashEntity(this.sprite, 0xffffff, 85);
@@ -151,6 +212,7 @@ export class Enemy extends Phaser.GameObjects.Container {
       this.hitFeel.spawnFloatingText(this.x, this.y - 134, "ARMOR BREAK!", "crit");
     }
 
+    this.subHitsRemaining = 0;
     this.telegraphGfx.clear();
     this.warnText.setText("");
     this.hitFeel.flashEntity(this.sprite, 0xffffff, 85);
@@ -209,6 +271,7 @@ export class Enemy extends Phaser.GameObjects.Container {
   }
 
   enterStaggered(durationMs = 600) {
+    this.subHitsRemaining = 0;
     this.state = "STAGGERED";
     this.stateTimerMs = durationMs;
     this.telegraphGfx.clear();
@@ -273,31 +336,34 @@ export class Enemy extends Phaser.GameObjects.Container {
         this.body.setVelocity(0, 0);
         this.stateTimerMs -= delta;
         if (this.stateTimerMs <= 0) {
-          this.state = "ATTACK";
-          this.stateTimerMs = this.currentAttackKind === "groundSlam" ? 240 : 180;
-          this.attackDidConnect = false;
-          this.telegraphGfx.clear();
-          this.warnText.setText("");
-          if (this.currentAttackKind === "groundSlam") {
-            this.hitFeel.spawnBossShockwave(this.x, this.y);
-            this.audio.playBossSlam();
-            this.hitFeel.shake(9, 240);
-          } else {
-            this.audio.playWhoosh(this.currentAttackUnblockable);
-            if (this.currentAttackUnblockable) {
-              this.body.setVelocity(this.facing * (this.isBoss ? 170 : 120), 0);
-            }
-          }
+          this.executeTelegraphAttack(player);
         }
         break;
       }
 
       case "ATTACK": {
         this.stateTimerMs -= delta;
-        this.body.setVelocity(this.body.velocity.x * 0.88, 0);
-        if (this.stateTimerMs <= 0) {
-          const cd = this.enraged ? this.cfg.cooldownMs * 0.8 : this.cfg.cooldownMs;
-          this.nextAttackAt = now + cd;
+        if (this.currentAttackKind === "whirlwind" && player && player.isAlive()) {
+          const dx = player.x - this.x;
+          const dy = player.y - this.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          this.body.setVelocity((dx / dist) * 95, (dy / dist) * 62);
+          this.facing = dx >= 0 ? 1 : -1;
+          this.sprite.setFlipX(this.facing < 0);
+        } else {
+          this.body.setVelocity(this.body.velocity.x * 0.88, 0);
+        }
+
+        if (this.subHitsRemaining > 0) {
+          this.subHitTimerMs -= delta;
+          if (this.subHitTimerMs <= 0) {
+            this.triggerBossFollowupHit(player);
+          }
+        }
+
+        if (this.stateTimerMs <= 0 && this.subHitsRemaining <= 0) {
+          const cdMult = this.phase >= 3 ? 0.68 : this.enraged ? 0.8 : 1.0;
+          this.nextAttackAt = now + Math.round(this.cfg.cooldownMs * cdMult);
           this.state = "APPROACH";
         }
         break;
@@ -316,7 +382,7 @@ export class Enemy extends Phaser.GameObjects.Container {
         this.facing = dx >= 0 ? 1 : -1;
         this.sprite.setFlipX(this.facing < 0);
 
-        const speedMult = this.enraged ? 1.2 : 1.0;
+        const speedMult = this.phase >= 3 ? 1.32 : this.enraged ? 1.2 : 1.0;
 
         if (hasAttackToken) {
           const inRangeX = Math.abs(dx) <= this.cfg.attackRangeX;
@@ -365,39 +431,27 @@ export class Enemy extends Phaser.GameObjects.Container {
   beginTelegraph() {
     this.state = "TELEGRAPH";
     this.currentAttackKind = "normal";
+    this.currentAttackIsRadial = false;
+    this.currentAttackRangeX = this.cfg.attackRangeX;
+    this.currentAttackRangeY = this.cfg.attackRangeY;
+    this.subHitsRemaining = 0;
+    this.subHitTimerMs = 0;
+    this.attackStepIndex = 0;
     let warnLabel = "⚠ 不可防禦!";
 
     if (this.isBoss) {
-      if (this.enraged) {
-        const roll = Math.random();
-        if (roll < 0.35) {
-          this.currentAttackKind = "light";
-          this.currentAttackUnblockable = false;
-          this.currentAttackDamage = this.cfg.lightDamage;
-          this.currentAttackGuardCost = this.cfg.lightGuardCost;
-          this.stateTimerMs = this.cfg.lightTelegraphMs;
-        } else if (roll < 0.65) {
-          this.currentAttackKind = "charge";
-          this.currentAttackUnblockable = true;
-          this.currentAttackDamage = this.cfg.heavyDamage;
-          this.currentAttackGuardCost = this.cfg.heavyGuardCost;
-          this.stateTimerMs = this.cfg.heavyTelegraphMs;
-        } else {
-          this.currentAttackKind = "groundSlam";
-          this.currentAttackUnblockable = true;
-          this.currentAttackDamage = this.cfg.slamDamage;
-          this.currentAttackGuardCost = this.cfg.heavyGuardCost;
-          this.stateTimerMs = this.cfg.slamTelegraphMs;
-          warnLabel = "⚠ 震地衝擊波!";
-        }
-      } else {
-        const doHeavy = Math.random() < 0.35;
-        this.currentAttackKind = doHeavy ? "charge" : "light";
-        this.currentAttackUnblockable = doHeavy;
-        this.currentAttackDamage = doHeavy ? this.cfg.heavyDamage : this.cfg.lightDamage;
-        this.currentAttackGuardCost = doHeavy ? this.cfg.heavyGuardCost : this.cfg.lightGuardCost;
-        this.stateTimerMs = doHeavy ? this.cfg.heavyTelegraphMs : this.cfg.lightTelegraphMs;
-      }
+      const catalogMoves =
+        Array.isArray(this.cfg.moveset) && this.cfg.moveset.length
+          ? this.cfg.moveset
+          : ["light", "charge", "groundSlam"];
+      const filtered =
+        this.phase >= 2
+          ? catalogMoves
+          : catalogMoves.filter((move) => !PHASE2_BOSS_MOVES.has(move));
+      const pool = filtered.length > 0 ? filtered : catalogMoves;
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+
+      warnLabel = this.configureBossTelegraph(chosen);
     } else {
       this.currentAttackUnblockable = Boolean(this.cfg.unblockableAttack);
       this.currentAttackDamage = this.cfg.damage;
@@ -408,7 +462,9 @@ export class Enemy extends Phaser.GameObjects.Container {
       }
     }
 
-    if (this.enraged) {
+    if (this.phase >= 3) {
+      this.stateTimerMs = Math.round(this.stateTimerMs * 0.74);
+    } else if (this.enraged) {
       this.stateTimerMs = Math.round(this.stateTimerMs * 0.82);
     }
 
@@ -417,6 +473,244 @@ export class Enemy extends Phaser.GameObjects.Container {
       this.warnText.setText(warnLabel);
     }
     this.audio.playTelegraph(this.currentAttackUnblockable);
+  }
+
+  configureBossTelegraph(moveKind) {
+    this.currentAttackKind = moveKind;
+    switch (moveKind) {
+      case "charge":
+        this.currentAttackUnblockable = true;
+        this.currentAttackDamage = this.cfg.heavyDamage;
+        this.currentAttackGuardCost = this.cfg.heavyGuardCost;
+        this.currentAttackRangeX = this.cfg.attackRangeX + 12;
+        this.stateTimerMs = this.cfg.heavyTelegraphMs;
+        return "⚠ 猛衝突襲!";
+
+      case "doubleCharge":
+        this.currentAttackUnblockable = true;
+        this.currentAttackDamage = Math.max(1, Math.round(this.cfg.heavyDamage * 0.85));
+        this.currentAttackGuardCost = this.cfg.heavyGuardCost;
+        this.currentAttackRangeX = this.cfg.attackRangeX + 14;
+        this.stateTimerMs = this.cfg.heavyTelegraphMs;
+        return "⚠ 二連猛衝!";
+
+      case "groundSlam":
+        this.currentAttackUnblockable = true;
+        this.currentAttackDamage = this.cfg.slamDamage;
+        this.currentAttackGuardCost = this.cfg.heavyGuardCost;
+        this.currentAttackRangeX = this.cfg.slamRangeX || 165;
+        this.currentAttackRangeY = this.cfg.slamRangeY || 56;
+        this.currentAttackIsRadial = true;
+        this.stateTimerMs = this.cfg.slamTelegraphMs || 780;
+        return "⚠ 震地衝擊波!";
+
+      case "blinkStrike":
+        this.currentAttackUnblockable = true;
+        this.currentAttackDamage = this.cfg.heavyDamage;
+        this.currentAttackGuardCost = this.cfg.heavyGuardCost;
+        this.currentAttackRangeX = this.cfg.attackRangeX + 18;
+        this.currentAttackRangeY = this.cfg.attackRangeY + 6;
+        this.stateTimerMs = Math.round((this.cfg.lightTelegraphMs || 430) * 1.2);
+        return "⚠ 瞬步奇襲!";
+
+      case "whirlwind":
+        this.currentAttackUnblockable = false;
+        this.currentAttackDamage = Math.max(8, Math.round(this.cfg.lightDamage * 0.75));
+        this.currentAttackGuardCost = Math.max(12, Math.round(this.cfg.lightGuardCost * 0.65));
+        this.currentAttackRangeX = 115;
+        this.currentAttackRangeY = 48;
+        this.currentAttackIsRadial = true;
+        this.stateTimerMs = Math.round((this.cfg.heavyTelegraphMs || 680) * 0.78);
+        return "⚠ 旋風連斬!";
+
+      case "thunderNova":
+        this.currentAttackUnblockable = true;
+        this.currentAttackDamage = this.cfg.slamDamage;
+        this.currentAttackGuardCost = this.cfg.heavyGuardCost;
+        this.currentAttackRangeX = 140;
+        this.currentAttackRangeY = 54;
+        this.currentAttackIsRadial = true;
+        this.stateTimerMs = this.cfg.slamTelegraphMs || 740;
+        return "⚠ 雙重雷霆新星!";
+
+      case "comboFlurry":
+        this.currentAttackUnblockable = false;
+        this.currentAttackDamage = this.cfg.lightDamage;
+        this.currentAttackGuardCost = this.cfg.lightGuardCost;
+        this.currentAttackRangeX = this.cfg.attackRangeX + 10;
+        this.stateTimerMs = this.cfg.lightTelegraphMs;
+        return "⚠ 修羅連擊!";
+
+      case "light":
+      default:
+        this.currentAttackKind = "light";
+        this.currentAttackUnblockable = false;
+        this.currentAttackDamage = this.cfg.lightDamage;
+        this.currentAttackGuardCost = this.cfg.lightGuardCost;
+        this.stateTimerMs = this.cfg.lightTelegraphMs;
+        return "⚠ 不可防禦!";
+    }
+  }
+
+  executeTelegraphAttack(player) {
+    this.state = "ATTACK";
+    this.attackDidConnect = false;
+    this.telegraphGfx.clear();
+    this.warnText.setText("");
+
+    switch (this.currentAttackKind) {
+      case "groundSlam":
+        this.stateTimerMs = 240;
+        this.hitFeel.spawnBossShockwave(this.x, this.y);
+        this.audio.playBossSlam();
+        this.hitFeel.shake(9, 240);
+        break;
+
+      case "charge":
+        this.stateTimerMs = 240;
+        this.audio.playWhoosh(true);
+        this.body.setVelocity(this.facing * 185, 0);
+        break;
+
+      case "doubleCharge":
+        this.subHitsRemaining = 1;
+        this.subHitTimerMs = 230;
+        this.stateTimerMs = 470;
+        this.audio.playWhoosh(true);
+        this.body.setVelocity(this.facing * 195, 0);
+        this.hitFeel.spawnDustPuff(this.x, this.y, 4);
+        break;
+
+      case "blinkStrike": {
+        const oldX = this.x;
+        const oldY = this.y;
+        const worldBounds = this.scene.physics?.world?.bounds;
+        const fallbackBounds = this.scene.arenaBounds || ARENA;
+        const minX = (worldBounds ? worldBounds.x : fallbackBounds.left) + 42;
+        const maxX = (worldBounds ? worldBounds.x + worldBounds.width : fallbackBounds.right) - 42;
+        const minY = (worldBounds ? worldBounds.y : fallbackBounds.top) + 14;
+        const maxY = (worldBounds ? worldBounds.y + worldBounds.height : fallbackBounds.bottom) - 14;
+
+        let targetX = oldX + this.facing * 90;
+        let targetY = oldY;
+        if (player && player.isAlive()) {
+          const behindDir = -(player.facing || 1);
+          targetX = player.x + behindDir * 72;
+          if (targetX < minX || targetX > maxX) {
+            targetX = player.x - behindDir * 72;
+          }
+          targetY = player.y;
+        }
+        const newX = Phaser.Math.Clamp(targetX, minX, maxX);
+        const newY = Phaser.Math.Clamp(targetY, minY, maxY);
+        this.setPosition(newX, newY);
+        if (player) {
+          this.facing = player.x >= this.x ? 1 : -1;
+          this.sprite.setFlipX(this.facing < 0);
+        }
+        this.hitFeel.spawnBlinkEffect?.(oldX, oldY, newX, newY, this.cfg.tint || 0xc084fc);
+        this.body.setVelocity(this.facing * 155, 0);
+        this.audio.playWhoosh(true);
+        this.stateTimerMs = 220;
+        break;
+      }
+
+      case "whirlwind":
+        this.subHitsRemaining = 2;
+        this.subHitTimerMs = 175;
+        this.stateTimerMs = 540;
+        this.hitFeel.spawnBossWhirlwind?.(this.x, this.y - 40, this.cfg.tint || 0xc084fc);
+        this.audio.playWhoosh(true);
+        break;
+
+      case "thunderNova":
+        this.subHitsRemaining = 1;
+        this.subHitTimerMs = 260;
+        this.stateTimerMs = 490;
+        this.currentAttackRangeX = 140;
+        this.currentAttackRangeY = 54;
+        this.hitFeel.spawnThunderNova?.(this.x, this.y, false);
+        this.audio.playBossSlam();
+        this.hitFeel.shake(7, 180);
+        break;
+
+      case "comboFlurry":
+        this.attackStepIndex = 1;
+        this.subHitsRemaining = 2;
+        this.subHitTimerMs = 175;
+        this.stateTimerMs = 560;
+        this.currentAttackUnblockable = false;
+        this.currentAttackDamage = this.cfg.lightDamage;
+        this.currentAttackGuardCost = this.cfg.lightGuardCost;
+        this.body.setVelocity(this.facing * 95, 0);
+        this.audio.playWhoosh(false);
+        break;
+
+      default:
+        this.stateTimerMs = 180;
+        this.audio.playWhoosh(this.currentAttackUnblockable);
+        if (this.currentAttackUnblockable) {
+          this.body.setVelocity(this.facing * (this.isBoss ? 185 : 120), 0);
+        }
+        break;
+    }
+  }
+
+  triggerBossFollowupHit(player) {
+    if (player && player.isAlive() && this.currentAttackKind !== "thunderNova") {
+      this.facing = player.x >= this.x ? 1 : -1;
+      this.sprite.setFlipX(this.facing < 0);
+    }
+
+    this.attackDidConnect = false;
+    this.subHitsRemaining = Math.max(0, this.subHitsRemaining - 1);
+
+    switch (this.currentAttackKind) {
+      case "doubleCharge":
+        this.stateTimerMs = Math.max(this.stateTimerMs, 240);
+        this.body.setVelocity(this.facing * 210, 0);
+        this.audio.playWhoosh(true);
+        this.hitFeel.spawnDustPuff(this.x, this.y, 4);
+        break;
+
+      case "whirlwind":
+        this.subHitTimerMs = 175;
+        this.hitFeel.spawnBossWhirlwind?.(this.x, this.y - 40, this.cfg.tint || 0xc084fc);
+        this.audio.playWhoosh(this.subHitsRemaining === 0);
+        break;
+
+      case "thunderNova":
+        this.currentAttackRangeX = 210;
+        this.currentAttackRangeY = 74;
+        this.stateTimerMs = Math.max(this.stateTimerMs, 220);
+        this.hitFeel.spawnThunderNova?.(this.x, this.y, true);
+        this.audio.playBossSlam();
+        this.hitFeel.shake(10, 220);
+        break;
+
+      case "comboFlurry":
+        this.attackStepIndex += 1;
+        if (this.attackStepIndex === 2) {
+          this.subHitTimerMs = 195;
+          this.currentAttackUnblockable = false;
+          this.currentAttackDamage = this.cfg.lightDamage;
+          this.currentAttackGuardCost = this.cfg.lightGuardCost;
+          this.body.setVelocity(this.facing * 115, 0);
+          this.audio.playWhoosh(false);
+        } else {
+          this.stateTimerMs = Math.max(this.stateTimerMs, 240);
+          this.currentAttackUnblockable = true;
+          this.currentAttackDamage = this.cfg.heavyDamage;
+          this.currentAttackGuardCost = this.cfg.heavyGuardCost;
+          this.body.setVelocity(this.facing * 195, 0);
+          this.audio.playWhoosh(true);
+          this.hitFeel.spawnDustPuff(this.x, this.y, 4);
+        }
+        break;
+
+      default:
+        break;
+    }
   }
 
   stepZ(delta, allowBounce) {
@@ -483,7 +777,18 @@ export class Enemy extends Phaser.GameObjects.Container {
 
       if (this.currentAttackKind === "groundSlam") {
         this.telegraphGfx.lineStyle(2.5, 0xf97316, pulse);
-        this.telegraphGfx.strokeEllipse(0, -4, this.cfg.slamRangeX * 1.4, this.cfg.slamRangeY * 1.2);
+        this.telegraphGfx.strokeEllipse(
+          0,
+          -4,
+          (this.cfg.slamRangeX || 165) * 1.4,
+          (this.cfg.slamRangeY || 56) * 1.2
+        );
+      } else if (this.currentAttackKind === "thunderNova") {
+        this.telegraphGfx.lineStyle(2.5, 0xfacc15, pulse);
+        this.telegraphGfx.strokeEllipse(0, -4, 140 * 1.4, 54 * 1.2);
+      } else if (this.currentAttackKind === "whirlwind") {
+        this.telegraphGfx.lineStyle(2.5, 0xc084fc, pulse);
+        this.telegraphGfx.strokeEllipse(0, -4, 115 * 1.4, 48 * 1.2);
       } else if (this.hasSuperArmor()) {
         this.telegraphGfx.lineStyle(2.5, 0xc084fc, 0.65);
         this.telegraphGfx.strokeEllipse(0, -6, 66, 20);

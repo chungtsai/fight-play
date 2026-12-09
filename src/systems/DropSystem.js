@@ -1,9 +1,12 @@
 import Phaser from "phaser";
 import { ARENA, ITEM_CONFIG } from "../config/combatConfig.js";
+import { EXTENDED_ITEMS } from "../config/stagesConfig.js";
+
+const HEAL_ITEM_TYPES = new Set(["smallBaozi", "baozi", "bento"]);
 
 /**
- * Smart Drop Director managing ground item pickups (Nunchaku & Baozi),
- * pity guarantees, parabolic bounce physics, full-HP protection, and bonus scoring.
+ * Smart Drop Director managing ground item pickups (Nunchaku, Baozi, Bento, Energy Drink),
+ * pity guarantees, parabolic bounce physics, full-HP/meter protection, and bonus scoring.
  */
 export class DropSystem {
   constructor(scene, audio, hitFeel, callbacks = {}) {
@@ -16,15 +19,43 @@ export class DropSystem {
     this.killsWithoutDrop = 0;
   }
 
+  _rollHealType(preferLarge = false) {
+    const roll = Math.random();
+    if (preferLarge) {
+      if (roll < 0.38) return "bento";
+      if (roll < 0.82) return "baozi";
+      return "smallBaozi";
+    }
+    if (roll < 0.18) return "bento";
+    if (roll < 0.56) return "baozi";
+    return "smallBaozi";
+  }
+
   chooseItemType(player, enemy = null) {
     if (player && player.health / player.maxHealth < ITEM_CONFIG.lowHpThreshold) {
-      return Math.random() < ITEM_CONFIG.lowHpHealWeight ? "baozi" : "nunchaku";
+      if (Math.random() < ITEM_CONFIG.lowHpHealWeight) {
+        return this._rollHealType(true);
+      }
+      return Math.random() < 0.72 ? "nunchaku" : "energyDrink";
     }
+
     if (player && !player.hasNunchaku()) {
-      const weaponChance = enemy?.cfg?.preferWeaponDrop ? 0.75 : 0.65;
-      return Math.random() < weaponChance ? "nunchaku" : "baozi";
+      const weaponChance = enemy?.cfg?.preferWeaponDrop ? 0.72 : 0.56;
+      if (Math.random() < weaponChance) {
+        return "nunchaku";
+      }
     }
-    return Math.random() < 0.5 ? "baozi" : "nunchaku";
+
+    if (player && player.meter < player.maxMeter * 0.65 && Math.random() < 0.34) {
+      return "energyDrink";
+    }
+
+    const roll = Math.random();
+    if (roll < 0.28) return "smallBaozi";
+    if (roll < 0.54) return "baozi";
+    if (roll < 0.68) return "bento";
+    if (roll < 0.84) return "energyDrink";
+    return "nunchaku";
   }
 
   onEnemyKilled(enemy, player) {
@@ -54,12 +85,20 @@ export class DropSystem {
   }
 
   spawnItem(x, y, itemType) {
-    const clampedX = Phaser.Math.Clamp(x, ARENA.left + 28, ARENA.right - 28);
-    const clampedY = Phaser.Math.Clamp(y, ARENA.top + 18, ARENA.bottom - 18);
+    const bounds = this.scene.arenaBounds || ARENA;
+    const clampedX = Phaser.Math.Clamp(x, bounds.left + 28, bounds.right - 28);
+    const clampedY = Phaser.Math.Clamp(y, bounds.top + 18, bounds.bottom - 18);
 
     const container = this.scene.add.container(clampedX, clampedY);
     const shadow = this.scene.add.ellipse(0, 2, 26, 9, 0x020617, 0.55);
-    const auraColor = itemType === "nunchaku" ? 0xfbbf24 : 0x4ade80;
+    const auraColor =
+      itemType === "nunchaku"
+        ? 0xfbbf24
+        : itemType === "energyDrink"
+          ? 0x22d3ee
+          : itemType === "bento"
+            ? 0xfb923c
+            : 0x4ade80;
     const aura = this.scene.add.ellipse(0, 1, 34, 12, auraColor, 0.22);
     aura.setStrokeStyle(1.5, auraColor, 0.85);
 
@@ -91,13 +130,32 @@ export class DropSystem {
   buildItemIcon(itemType) {
     const frameIndex = itemType === "nunchaku" ? 0 : 1;
     const icon = this.scene.add.sprite(0, -18, "items-props", frameIndex);
-    icon.setScale(0.76);
+    switch (itemType) {
+      case "smallBaozi":
+        icon.setTint(0xfef08a);
+        icon.setScale(0.62);
+        break;
+      case "bento":
+        icon.setTint(0xfb923c);
+        icon.setScale(0.86);
+        break;
+      case "energyDrink":
+        icon.setTint(0x22d3ee);
+        icon.setScale(0.68);
+        break;
+      case "baozi":
+      case "nunchaku":
+      default:
+        icon.setScale(0.76);
+        break;
+    }
     return icon;
   }
 
   update(delta, player, now) {
     if (!this.items.length) return;
     const dt = delta / 1000;
+    const bounds = this.scene.arenaBounds || ARENA;
 
     for (let i = this.items.length - 1; i >= 0; i -= 1) {
       const item = this.items[i];
@@ -105,12 +163,18 @@ export class DropSystem {
 
       // Expiration check at 15s
       if (item.ageMs >= ITEM_CONFIG.dropLifeMs) {
-        if (
-          item.type === "baozi" &&
+        const fullHpHealExpire =
+          HEAL_ITEM_TYPES.has(item.type) &&
           player &&
           player.isAlive() &&
-          player.health >= player.maxHealth
-        ) {
+          player.health >= player.maxHealth;
+        const fullMeterDrinkExpire =
+          item.type === "energyDrink" &&
+          player &&
+          player.isAlive() &&
+          player.meter >= player.maxMeter;
+
+        if (fullHpHealExpire || fullMeterDrinkExpire) {
           this.onBonusScore(ITEM_CONFIG.fullHpExpireBonus);
           this.hitFeel.spawnFloatingText(item.x, item.y - 28, `+${ITEM_CONFIG.fullHpExpireBonus} BONUS`, "crit");
         }
@@ -121,8 +185,8 @@ export class DropSystem {
 
       // Parabolic bounce physics
       if (item.z > 0 || item.vz !== 0) {
-        item.x = Phaser.Math.Clamp(item.x + item.vx * dt, ARENA.left + 20, ARENA.right - 20);
-        item.y = Phaser.Math.Clamp(item.y + item.vy * dt, ARENA.top + 12, ARENA.bottom - 12);
+        item.x = Phaser.Math.Clamp(item.x + item.vx * dt, bounds.left + 20, bounds.right - 20);
+        item.y = Phaser.Math.Clamp(item.y + item.vy * dt, bounds.top + 12, bounds.bottom - 12);
         item.vz -= 780 * dt;
         item.z += item.vz * dt;
 
@@ -181,8 +245,8 @@ export class DropSystem {
       return true;
     }
 
-    if (item.type === "baozi") {
-      // Full-HP Protection: leave Baozi on ground if HP is already full
+    if (HEAL_ITEM_TYPES.has(item.type)) {
+      // Full-HP Protection: leave healing food on ground if HP is already full
       if (player.health >= player.maxHealth) {
         if (now - item.lastFullHpHintAt >= 1800) {
           item.lastFullHpHintAt = now;
@@ -191,8 +255,28 @@ export class DropSystem {
         return false;
       }
 
-      const healed = player.heal(ITEM_CONFIG.baozi.healAmount);
+      const healAmount = EXTENDED_ITEMS[item.type]?.healAmount ?? ITEM_CONFIG.baozi.healAmount;
+      const healed = player.heal(healAmount);
       this.hitFeel.spawnHealParticles(player.x, player.y - 48, healed);
+      this.audio.playHeal();
+      return true;
+    }
+
+    if (item.type === "energyDrink") {
+      // Full-Meter Protection: leave Energy Drink on ground if EX/Super meter is full
+      if (player.meter >= player.maxMeter) {
+        if (now - item.lastFullHpHintAt >= 1800) {
+          item.lastFullHpHintAt = now;
+          this.hitFeel.spawnFloatingText(item.x, item.y - 34, "EX FULL", "chip");
+        }
+        return false;
+      }
+
+      const meterAmount = EXTENDED_ITEMS.energyDrink?.meterAmount ?? 50;
+      const prevMeter = player.meter;
+      player.addMeter(meterAmount);
+      const gained = Math.round(player.meter - prevMeter);
+      this.hitFeel.spawnFloatingText(player.x, player.y - 52, `+${gained} EX`, "parry");
       this.audio.playHeal();
       return true;
     }

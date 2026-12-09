@@ -10,10 +10,11 @@ import {
  * and Guard / Just Guard defense rules.
  */
 export class CombatSystem {
-  constructor(scene, hitFeel, audio, callbacks = {}) {
+  constructor(scene, hitFeel, audio, callbacks = {}, inputManager = null) {
     this.scene = scene;
     this.hitFeel = hitFeel;
     this.audio = audio;
+    this.inputManager = inputManager || scene?.game?.registry?.get("inputManager") || null;
     this.onEnemyKilled = callbacks.onEnemyKilled || (() => {});
     this.onPlayerKilled = callbacks.onPlayerKilled || (() => {});
     this.onJustGuard = callbacks.onJustGuard || (() => {});
@@ -85,6 +86,13 @@ export class CombatSystem {
         this.hitFeel.microZoom(1.035, 160);
       }
       this.audio.playHit(move.sfxType, comboCount);
+      const rumblePreset =
+        move.sfxType === "finisher" || move.sfxType === "nunchakuFinisher"
+          ? "finisher"
+          : move.sfxType === "heavy" || move.sfxType === "medium" || move.sfxType === "nunchaku"
+            ? "medium"
+            : "light";
+      this.inputManager?.rumble(rumblePreset);
 
       if (killed) {
         this.onEnemyKilled(enemy);
@@ -127,6 +135,7 @@ export class CombatSystem {
         hasNunchaku ? "nunchakuFinisher" : "finisher",
         this.hitFeel.comboCount || 1
       );
+      this.inputManager?.rumble("finisher");
     }
 
     const inSkillBox = (target, extraX = 0, extraY = 0) => {
@@ -233,6 +242,7 @@ export class CombatSystem {
               : "heavy",
           comboCount
         );
+        this.inputManager?.rumble(hitSpec.isFinisher ? "heavy" : "medium");
       } else if (isSuperFinisher) {
         this.hitFeel.spawnHitSparks(
           hitX,
@@ -300,18 +310,21 @@ export class CombatSystem {
 
       const dx = player.x - enemy.x;
       const dy = Math.abs(player.y - enemy.y);
-      const isGroundSlam = enemy.currentAttackKind === "groundSlam";
+      const isRadial =
+        Boolean(enemy.currentAttackIsRadial) || enemy.currentAttackKind === "groundSlam";
 
-      if (isGroundSlam) {
-        if (Math.abs(dx) > enemy.cfg.slamRangeX || dy > enemy.cfg.slamRangeY) continue;
+      if (isRadial) {
+        const rangeX = enemy.currentAttackRangeX || enemy.cfg.slamRangeX || 165;
+        const rangeY = enemy.currentAttackRangeY || enemy.cfg.slamRangeY || 56;
+        if (Math.abs(dx) > rangeX || dy > rangeY) continue;
       } else {
-        const reachX = enemy.cfg.attackRangeX + 12;
-        const reachY = enemy.cfg.attackRangeY + 8;
+        const reachX = (enemy.currentAttackRangeX || enemy.cfg.attackRangeX) + 12;
+        const reachY = (enemy.currentAttackRangeY || enemy.cfg.attackRangeY) + 8;
         if (dy > reachY || enemy.facing * dx < -18 || enemy.facing * dx > reachX) continue;
       }
 
       enemy.attackDidConnect = true;
-      const hitDirX = isGroundSlam ? (dx !== 0 ? Math.sign(dx) : enemy.facing) : enemy.facing;
+      const hitDirX = isRadial ? (dx !== 0 ? Math.sign(dx) : enemy.facing) : enemy.facing;
       const isFromFront = player.facing !== enemy.facing;
 
       // 1. Just Guard check (blocks even heavy front attacks except unblockable red attacks)
@@ -322,6 +335,7 @@ export class CombatSystem {
         this.hitFeel.triggerHitstop(80);
         this.hitFeel.shake(5, 120);
         this.hitFeel.microZoom(1.03, 130);
+        this.inputManager?.rumble("parry");
         continue;
       }
 
@@ -338,7 +352,7 @@ export class CombatSystem {
 
       // 3. Direct Hit
       const directDamage = this.computeDamage(enemy.currentAttackDamage);
-      const knockdown = enemy.currentAttackUnblockable || enemy.isBoss;
+      const knockdown = Boolean(enemy.currentAttackUnblockable);
       player.takeDirectHit(directDamage, hitDirX, knockdown, now);
       this.onPlayerDamaged(directDamage);
       this.hitFeel.triggerHitstop(knockdown ? 85 : 45);

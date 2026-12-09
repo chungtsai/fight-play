@@ -512,16 +512,18 @@ export function calculateStageGrade({
   maxHp = 100,
   maxCombo = 0,
   clearTimeMs = 0,
+  parTimeMs = 720000,
   justGuardCount = 0,
   score = 0
-}) {
+} = {}) {
   const safeHpRatio = Math.max(0, Math.min(1, maxHp > 0 ? remainingHp / maxHp : 0));
   const hpScore = Math.round(safeHpRatio * 30);
   const comboScore = Math.min(25, Math.round(maxCombo * 1.4));
+  const safeParMs = Math.max(60000, parTimeMs || 720000);
   const timeScore =
-    clearTimeMs <= 120000
+    clearTimeMs <= safeParMs
       ? 25
-      : Math.max(5, Math.round(25 - ((clearTimeMs - 120000) / 10000) * 3));
+      : Math.max(5, Math.round(25 - ((clearTimeMs - safeParMs) / 10000) * 3));
   const techScore = Math.min(20, justGuardCount * 5 + Math.floor(score / 800));
 
   const totalPoints = hpScore + comboScore + timeScore + techScore;
