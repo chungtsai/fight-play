@@ -1,0 +1,94 @@
+@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700;900&display=swap");
+
+:root {
+  font-family: "Noto Sans TC", sans-serif;
+  color: #f8fafc;
+  background: #0b1120;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgb(30 41 59 / 78%), transparent 58%),
+    #0b1120;
+}
+
+.page {
+  width: min(100% - 32px, 1000px);
+  margin: 0 auto;
+  padding: 38px 0 32px;
+}
+
+.heading {
+  margin: 0 0 20px;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  color: #fb923c;
+  font: 500 11px "DM Mono", monospace;
+  letter-spacing: 0.18em;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(26px, 5vw, 38px);
+  letter-spacing: 0.05em;
+}
+
+.subtitle {
+  margin: 5px 0 0;
+  color: #94a3b8;
+  font-size: 14px;
+}
+
+.game-shell {
+  overflow: hidden;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  background: #172033;
+  box-shadow: 0 24px 70px rgb(0 0 0 / 35%);
+}
+
+#game,
+#game canvas {
+  display: block;
+  width: 100%;
+}
+
+.help {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  padding: 14px 2px 0;
+  color: #a7b3c5;
+  font-size: 12px;
+}
+
+kbd {
+  padding: 3px 6px;
+  border: 1px solid #475569;
+  border-radius: 5px;
+  background: #1e293b;
+  color: #f8fafc;
+  font: 11px "DM Mono", monospace;
+}
+
+@media (max-width: 540px) {
+  .page {
+    width: min(100% - 20px, 1000px);
+    padding-top: 24px;
+  }
+
+  .help {
+    gap: 10px 14px;
+  }
+}
