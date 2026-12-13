@@ -19,6 +19,40 @@ export class CombatSystem {
     this.onPlayerKilled = callbacks.onPlayerKilled || (() => {});
     this.onJustGuard = callbacks.onJustGuard || (() => {});
     this.onPlayerDamaged = callbacks.onPlayerDamaged || (() => {});
+    this.onPerfectDodge = callbacks.onPerfectDodge || (() => {});
+    this.onRushRepelled = callbacks.onRushRepelled || (() => {});
+  }
+
+  /** Shared resolution when a dodging player slips through an attack or hazard. */
+  handleDodgeThrough(player, now) {
+    if (player.isInPerfectDodgeWindow?.(now) && player.consumePerfectDodge()) {
+      this.onPerfectDodge(player);
+      this.hitFeel.triggerHitstop(60);
+      this.hitFeel.microZoom(1.04, 180);
+      if (player.controlMode === "human") {
+        this.inputManager?.rumble("parry", player.playerIndex || 0);
+      }
+    }
+  }
+
+  /**
+   * Unblockable damage from boss hazards (missiles, lasers). Shields still absorb it.
+   */
+  applyHazardHit(player, damage, dirX, now, { knockdown = true } = {}) {
+    if (!player.isAlive() || player.isInvulnerable(now)) return;
+    if (player.tryAbsorbWithShield?.()) {
+      this.hitFeel.triggerHitstop(40);
+      return;
+    }
+    const finalDamage = this.computeDamage(damage);
+    player.takeDirectHit(finalDamage, dirX, knockdown, now);
+    this.onPlayerDamaged(finalDamage, player);
+    this.hitFeel.triggerHitstop(70);
+    this.hitFeel.spawnHitSparks(player.x, player.y - 46, dirX, "heavy");
+    this.audio.playHit("heavy", 1);
+    if (!player.isAlive()) {
+      this.onPlayerKilled(player);
+    }
   }
 
   computeDamage(baseDamage, options = {}) {
@@ -45,11 +79,11 @@ export class CombatSystem {
       if (!enemy.isAlive() || player.attackHitSet.has(enemy)) continue;
 
       const dy = Math.abs(enemy.y - player.y);
-      const effectiveRangeY = enemy.isBoss ? rangeY + 14 : rangeY;
+      const effectiveRangeY = rangeY + (enemy.hurtExtraY || 0);
       if (dy > effectiveRangeY) continue;
 
       const dx = enemy.x - player.x;
-      const effectiveRangeX = (enemy.isBoss ? move.rangeX + 18 : move.rangeX) + reachBonus;
+      const effectiveRangeX = move.rangeX + (enemy.hurtExtraX || 0) + reachBonus;
       if (player.facing * dx < -22 || player.facing * dx > effectiveRangeX) continue;
 
       player.attackHitSet.add(enemy);
@@ -74,13 +108,13 @@ export class CombatSystem {
       player.addMeter(meterGain);
 
       const hitX = (player.x + enemy.x) * 0.5;
-      const hitY = enemy.y - (enemy.isBoss ? 68 : 46);
+      const hitY = enemy.y + (enemy.chestY ?? -46);
       this.hitFeel.triggerHitstop(move.hitstopMs);
       this.hitFeel.shake(move.shake.intensity, move.shake.duration);
       this.hitFeel.spawnHitSparks(hitX, hitY, dirX, move.sfxType);
       this.hitFeel.spawnFloatingText(
         enemy.x,
-        enemy.y - (enemy.isBoss ? 128 : enemy.cfg?.isElite ? 108 : 88),
+        enemy.y + (enemy.headY ?? -100) - 12,
         isCounter ? `${finalDamage}!` : `${finalDamage}`,
         isCounter ? "counter" : move.knockdown ? "crit" : "damage"
       );
@@ -161,8 +195,8 @@ export class CombatSystem {
 
     for (const enemy of enemies) {
       if (!enemy.isAlive()) continue;
-      const extraX = enemy.isBoss ? 18 : 0;
-      const extraY = enemy.isBoss ? 14 : 0;
+      const extraX = enemy.hurtExtraX || 0;
+      const extraY = enemy.hurtExtraY || 0;
       if (!inSkillBox(enemy, extraX, extraY)) continue;
 
       const isCounter =
@@ -236,7 +270,7 @@ export class CombatSystem {
         breaksArmor: Boolean(hitSpec.breaksArmor || hitSpec.isFinisher || isSuper)
       });
       const hitX = (player.x + enemy.x) * 0.5;
-      const hitY = enemy.y - (enemy.isBoss ? 68 : 46);
+      const hitY = enemy.y + (enemy.chestY ?? -46);
 
       if (isEx) {
         this.hitFeel.triggerHitstop(hitSpec.hitstopMs ?? (hitSpec.isFinisher ? 75 : 40));
@@ -285,7 +319,7 @@ export class CombatSystem {
 
       this.hitFeel.spawnFloatingText(
         enemy.x,
-        enemy.y - (enemy.isBoss ? 128 : 88),
+        enemy.y + (enemy.headY ?? -100) - 12,
         isCounter ? `${finalDamage}!` : `${finalDamage}`,
         hitSpec.isFinisher ? "crit" : isCounter ? "counter" : "damage"
       );
@@ -330,23 +364,32 @@ export class CombatSystem {
 
   resolveEnemyAttacks(enemies, playersOrPlayer, now) {
     const players = Array.isArray(playersOrPlayer) ? playersOrPlayer : [playersOrPlayer];
-    const targetPlayers = players.filter((p) => p && p.isAlive() && !p.isInvulnerable(now));
+    // Dodging players stay in the list so a roll *through* an attack can score a Perfect Dodge
+    const targetPlayers = players.filter(
+      (p) => p && p.isAlive() && (!p.isInvulnerable(now) || p.isDodgeInvulnerable?.(now))
+    );
     if (!targetPlayers.length) return;
 
     for (const enemy of enemies) {
-      if (!enemy.isAlive() || enemy.state !== "ATTACK") continue;
+      if (!enemy.isAlive() || enemy.state !== "ATTACK" || enemy.currentAttackNoMelee) continue;
 
+      const isRush = enemy.isRushing?.();
       const isRadial =
-        Boolean(enemy.currentAttackIsRadial) || enemy.currentAttackKind === "groundSlam";
+        !isRush &&
+        (Boolean(enemy.currentAttackIsRadial) || enemy.currentAttackKind === "groundSlam");
 
       for (const player of targetPlayers) {
-        if (!player.isAlive() || player.isInvulnerable(now)) continue;
+        if (!player.isAlive()) continue;
         if (enemy.attackHitPlayers?.has(player)) continue;
 
         const dx = player.x - enemy.x;
         const dy = Math.abs(player.y - enemy.y);
 
-        if (isRadial) {
+        if (isRush) {
+          const front = Math.round(30 + (enemy.hurtExtraX || 0) + 14);
+          if (dy > 24 + (enemy.hurtExtraY || 0) * 0.5) continue;
+          if (enemy.facing * dx < -16 || enemy.facing * dx > front) continue;
+        } else if (isRadial) {
           const rangeX = enemy.currentAttackRangeX || enemy.cfg.slamRangeX || 165;
           const rangeY = enemy.currentAttackRangeY || enemy.cfg.slamRangeY || 56;
           if (Math.abs(dx) > rangeX || dy > rangeY) continue;
@@ -357,8 +400,22 @@ export class CombatSystem {
         }
 
         enemy.attackHitPlayers?.add(player);
+
+        // 0. Dodge roll i-frames: attack whiffs; fresh rolls are PERFECT
+        if (player.isDodgeInvulnerable?.(now)) {
+          this.handleDodgeThrough(player, now);
+          continue;
+        }
+        if (player.isInvulnerable(now)) continue;
+
         const hitDirX = isRadial ? (dx !== 0 ? Math.sign(dx) : enemy.facing) : enemy.facing;
         const isFromFront = player.facing !== enemy.facing;
+
+        // R. Rush vs guard: guarding bounces the charger back; Just Guard = full reversal
+        if (isRush && isFromFront && (player.state === "GUARD" || player.state === "JUST_GUARD")) {
+          if (this._resolveRushGuard(enemy, player, now)) break;
+          continue;
+        }
 
         // 1. Just Guard check (blocks even heavy front attacks except unblockable red attacks)
         if (!enemy.currentAttackUnblockable && isFromFront && player.isInJustGuardWindow(now)) {
@@ -385,9 +442,15 @@ export class CombatSystem {
           continue;
         }
 
+        // 2b. 金鐘罩 shield absorbs the hit entirely
+        if (player.tryAbsorbWithShield?.()) {
+          this.hitFeel.triggerHitstop(45);
+          continue;
+        }
+
         // 3. Direct Hit
         const directDamage = this.computeDamage(enemy.currentAttackDamage);
-        const knockdown = Boolean(enemy.currentAttackUnblockable);
+        const knockdown = Boolean(enemy.currentAttackUnblockable) || isRush;
         player.takeDirectHit(directDamage, hitDirX, knockdown, now);
         this.onPlayerDamaged(directDamage, player);
         this.hitFeel.triggerHitstop(knockdown ? 85 : 45);
@@ -400,5 +463,73 @@ export class CombatSystem {
         }
       }
     }
+  }
+
+  /**
+   * Returns true when the rush was stopped (so remaining players are not checked).
+   */
+  _resolveRushGuard(enemy, player, now) {
+    const justGuard = player.isInJustGuardWindow(now);
+    const pushDir = enemy.facing;
+
+    if (justGuard) {
+      player.triggerJustGuardSuccess(now);
+      player.addMeter(Math.round(PLAYER_CONFIG.meterOnRushReversal * (player.meterGainMult || 1)));
+      this.onJustGuard(player);
+      this.hitFeel.spawnFloatingText(player.x, player.y - 104, "REVERSAL!!", "crit");
+      this.hitFeel.triggerHitstop(110);
+      this.hitFeel.shake(8, 200);
+      this.hitFeel.microZoom(1.05, 200);
+      this.audio.playRepel?.();
+
+      if (enemy.isBoss) {
+        const dmg = Math.max(12, Math.round(enemy.maxHealth * 0.04));
+        const { killed } = enemy.applyPlayerHit(dmg, { knockbackVx: 0, launchVz: 0, hitstunMs: 0 }, -pushDir, now, {
+          breaksArmor: false
+        });
+        if (!killed) enemy.repelRush(true);
+        this.hitFeel.spawnFloatingText(enemy.x, enemy.y + enemy.headY - 12, `${dmg}!`, "counter");
+        if (killed) this.onEnemyKilled(enemy);
+      } else {
+        enemy.repelRush(true);
+        const dmg = Math.max(10, Math.round(enemy.currentAttackDamage * 1.5));
+        const { killed } = enemy.applyPlayerHit(
+          dmg,
+          { knockdown: true, knockbackVx: 320, launchVz: 210, hitstunMs: 400, bowlingDamage: 10 },
+          -pushDir,
+          now,
+          { breaksArmor: true }
+        );
+        this.hitFeel.spawnFloatingText(enemy.x, enemy.y + enemy.headY - 12, `${dmg}!`, "counter");
+        if (killed) this.onEnemyKilled(enemy);
+      }
+      this.onRushRepelled(enemy, player, true);
+      return true;
+    }
+
+    // Normal guard: absorb with guard gauge, bounce the charger back (stagger = punish window)
+    const guardCost = enemy.currentAttackGuardCost || 30;
+    player.takeChipDamage(0, guardCost, pushDir);
+    if (player.state === "GUARD_BREAK") {
+      // Guard shattered: rush carries through
+      const directDamage = this.computeDamage(enemy.currentAttackDamage, { guardMult: 0.6 });
+      player.takeDirectHit(directDamage, pushDir, true, now);
+      this.onPlayerDamaged(directDamage, player);
+      if (!player.isAlive()) this.onPlayerKilled(player);
+      return false;
+    }
+    player.addMeter(Math.round(PLAYER_CONFIG.meterOnRushRepel * (player.meterGainMult || 1)));
+    player.body?.setVelocity(pushDir * 160, 0);
+    enemy.repelRush(false);
+    this.hitFeel.spawnFloatingText(player.x, player.y - 100, "反彈!", "parry");
+    this.hitFeel.spawnHitSparks(player.x + player.facing * 22, player.y - 46, player.facing, "parry");
+    this.hitFeel.triggerHitstop(70);
+    this.hitFeel.shake(5, 130);
+    this.audio.playRepel?.();
+    if (player.controlMode === "human") {
+      this.inputManager?.rumble("heavy", player.playerIndex || 0);
+    }
+    this.onRushRepelled(enemy, player, false);
+    return true;
   }
 }

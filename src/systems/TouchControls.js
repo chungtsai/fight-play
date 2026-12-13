@@ -10,6 +10,7 @@ const ACTION_BUTTONS = [
   { action: "kick", label: "踢", className: "tc-btn-kick" },
   { action: "guard", label: "防", className: "tc-btn-guard" },
   { action: "dash", label: "衝", className: "tc-btn-dash" },
+  { action: "dodge", label: "閃", className: "tc-btn-dodge" },
   { action: "ex", label: "EX", className: "tc-btn-ex" },
   { action: "super", label: "MAX", className: "tc-btn-super" },
 ];

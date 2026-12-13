@@ -590,6 +590,117 @@ export class AudioSystem {
     this._playSfx("stage-clear", this._synthStageClear, { varyPitch: false });
   }
 
+  // --- Procedural-only SFX for defense / boss spectacle systems -------------
+
+  playExplosion(big = false) {
+    if (!this.ready()) return;
+    this._synthBossSlam();
+    const now = this.ctx.currentTime;
+    const out = this._sfxOutput();
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(big ? 1400 : 1900, now);
+      bp.frequency.exponentialRampToValueAtTime(220, now + (big ? 0.55 : 0.32));
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(big ? 0.5 : 0.3, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + (big ? 0.6 : 0.34));
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(out);
+      src.start(now);
+      src.stop(now + (big ? 0.6 : 0.34));
+    }
+  }
+
+  playAlarm(cycles = 3) {
+    if (!this.ready()) return;
+    const now = this.ctx.currentTime;
+    const out = this._sfxOutput();
+    for (let i = 0; i < cycles; i += 1) {
+      const start = now + i * 0.42;
+      const osc = this.ctx.createOscillator();
+      osc.type = "square";
+      osc.frequency.setValueAtTime(520, start);
+      osc.frequency.linearRampToValueAtTime(880, start + 0.2);
+      osc.frequency.linearRampToValueAtTime(520, start + 0.4);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.075, start + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.4);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(start);
+      osc.stop(start + 0.41);
+    }
+  }
+
+  playLaser(charge = false) {
+    if (!this.ready()) return;
+    const now = this.ctx.currentTime;
+    const out = this._sfxOutput();
+    const osc = this.ctx.createOscillator();
+    osc.type = "sawtooth";
+    const dur = charge ? 0.5 : 0.36;
+    if (charge) {
+      osc.frequency.setValueAtTime(180, now);
+      osc.frequency.exponentialRampToValueAtTime(1600, now + dur);
+    } else {
+      osc.frequency.setValueAtTime(1200, now);
+      osc.frequency.exponentialRampToValueAtTime(90, now + dur);
+    }
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(charge ? 0.04 : 0.13, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + dur);
+  }
+
+  playDodge(perfect = false) {
+    if (!this.ready()) return;
+    this._synthWhoosh(false);
+    if (!perfect) return;
+    const now = this.ctx.currentTime;
+    const out = this._sfxOutput();
+    [0, 0.07].forEach((offset, idx) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(idx === 0 ? 1320 : 1760, now + offset);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.09, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.18);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.18);
+    });
+  }
+
+  playRepel() {
+    this._playSfx("just-guard", this._synthJustGuard, { varyPitch: true, gain: 1.1 });
+    if (this.ready()) this._synthKnockdownBounce();
+  }
+
+  playExhausted() {
+    if (!this.ready()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(330, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.32);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc.connect(gain);
+    gain.connect(this._sfxOutput());
+    osc.start(now);
+    osc.stop(now + 0.34);
+  }
+
   // -------------------------------------------------------------------------
   // Procedural Web Audio Fallback Synthesizers (routed to sfxGain)
   // -------------------------------------------------------------------------

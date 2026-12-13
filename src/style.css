@@ -187,11 +187,11 @@ kbd {
   right: max(14px, env(safe-area-inset-right));
   bottom: max(16px, env(safe-area-inset-bottom));
   display: grid;
-  grid-template-columns: repeat(3, 58px);
+  grid-template-columns: repeat(4, 58px);
   grid-template-rows: repeat(2, 58px);
   grid-template-areas:
-    "dash ex super"
-    "punch kick guard";
+    "dash dodge ex super"
+    ". punch kick guard";
   gap: 10px;
   pointer-events: auto;
   touch-action: none;
@@ -250,6 +250,12 @@ kbd {
   grid-area: dash;
   border-color: rgb(168 85 247 / 78%);
   background: radial-gradient(circle at 35% 30%, rgb(107 33 168 / 78%), rgb(15 23 42 / 86%));
+}
+
+.tc-btn-dodge {
+  grid-area: dodge;
+  border-color: rgb(45 212 191 / 80%);
+  background: radial-gradient(circle at 35% 30%, rgb(15 118 110 / 82%), rgb(15 23 42 / 86%));
 }
 
 .tc-btn-ex {
@@ -445,7 +451,7 @@ html.is-ios-device.is-portrait.touch-controls-active .page {
   }
 
   .tc-actions {
-    grid-template-columns: repeat(3, 52px);
+    grid-template-columns: repeat(4, 52px);
     grid-template-rows: repeat(2, 52px);
     gap: 8px;
     bottom: max(10px, env(safe-area-inset-bottom));
@@ -482,7 +488,7 @@ html.is-ios-device.is-portrait.touch-controls-active .page {
   .tc-actions {
     right: max(8px, env(safe-area-inset-right));
     bottom: max(8px, env(safe-area-inset-bottom));
-    grid-template-columns: repeat(3, 48px);
+    grid-template-columns: repeat(4, 48px);
     grid-template-rows: repeat(2, 48px);
     gap: 7px;
   }
@@ -514,7 +520,7 @@ html.is-ios-device.is-portrait.touch-controls-active .page {
   }
 
   .tc-actions {
-    grid-template-columns: repeat(3, 48px);
+    grid-template-columns: repeat(4, 48px);
     grid-template-rows: repeat(2, 48px);
     gap: 7px;
   }

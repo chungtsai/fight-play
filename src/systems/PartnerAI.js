@@ -11,6 +11,7 @@ function emptyJustPressed() {
     punch: false,
     kick: false,
     guard: false,
+    dodge: false,
     ex: false,
     super: false,
     dash: false,
@@ -45,6 +46,24 @@ export class PartnerAI {
     this.lastAttackAt = -Infinity;
     this.pendingAction = null;
     this.avoidSideY = 1;
+    this.lastDodgeAt = -Infinity;
+  }
+
+  _findHazardThreat(selfPlayer) {
+    const hazards = this.scene?.hazards;
+    if (!hazards) return null;
+    for (const b of hazards.bombs) {
+      if (b.elapsedMs < b.flightMs * 0.35) continue;
+      const nx = (selfPlayer.x - b.x) / (b.radiusX + 14);
+      const ny = (selfPlayer.y - b.y) / (b.radiusY + 10);
+      if (nx * nx + ny * ny <= 1) return { x: b.x, y: b.y, imminent: b.elapsedMs > b.flightMs * 0.8 };
+    }
+    for (const L of hazards.lasers) {
+      if (Math.abs(selfPlayer.y - L.y) <= L.halfWidthY + 14) {
+        return { x: selfPlayer.x, y: L.y, imminent: L.elapsedMs > L.warnMs * 0.75, laser: true };
+      }
+    }
+    return null;
   }
 
   _findPrimaryHuman(players, selfPlayer) {
@@ -71,6 +90,18 @@ export class PartnerAI {
       if (enemy.state !== "TELEGRAPH") continue;
       const dx = Math.abs(enemy.x - selfPlayer.x);
       const dy = Math.abs(enemy.y - selfPlayer.y);
+      if (enemy.currentAttackNoMelee) continue;
+      if (enemy.currentAttackKind === "rush" && enemy.rush) {
+        const ahead = Math.sign(selfPlayer.x - enemy.x) === enemy.rush.dir;
+        if (ahead && dx <= enemy.rush.distance + 30 && dy <= 30) {
+          const dist = dx * 0.5 + dy;
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestThreat = enemy;
+          }
+        }
+        continue;
+      }
       const reachX = (enemy.currentAttackRangeX || enemy.cfg?.attackRangeX || 90) + 26;
       const reachY = (enemy.currentAttackRangeY || enemy.cfg?.attackRangeY || 32) + 18;
       if (dx <= reachX && dy <= reachY) {
@@ -126,6 +157,13 @@ export class PartnerAI {
           continue;
         }
         const score = 200 - dist;
+        if (score > bestScore) {
+          bestScore = score;
+          bestItem = item;
+        }
+      } else if (["staminaDrink", "shield", "speedShoes", "firecracker", "coinBag"].includes(item.type)) {
+        if (humanPlayer && Math.hypot(item.x - humanPlayer.x, item.y - humanPlayer.y) < 140) continue;
+        const score = 120 - dist;
         if (score > bestScore) {
           bestScore = score;
           bestItem = item;
@@ -220,6 +258,25 @@ export class PartnerAI {
     this.decisionTimerMs = 95 + Math.random() * 50;
     this.guardHeld = false;
 
+    const canAct = selfPlayer.state === "IDLE" || selfPlayer.state === "WALK" || selfPlayer.state === "GUARD";
+    const dodgeAffordable = selfPlayer.stamina >= 24 || selfPlayer.hasInfiniteStamina?.();
+
+    // 0. Boss hazards (missile reticles / laser lanes): roll or walk out
+    const hazard = this._findHazardThreat(selfPlayer);
+    if (hazard) {
+      const escY = hazard.laser
+        ? selfPlayer.y < (bounds.top + bounds.bottom) / 2 ? 1 : -1
+        : selfPlayer.y < hazard.y ? -1 : 1;
+      const escX = hazard.laser ? 0 : selfPlayer.x < hazard.x ? -1 : 1;
+      this.desiredMoveX = escX * 0.8;
+      this.desiredMoveY = escY;
+      if (hazard.imminent && canAct && dodgeAffordable && now - this.lastDodgeAt > 700) {
+        this.lastDodgeAt = now;
+        justPressed.dodge = true;
+      }
+      return { moveX: this.desiredMoveX, moveY: this.desiredMoveY, guardHeld: false, justPressed };
+    }
+
     // 1. Check immediate telegraph threats
     const threat = this._findThreateningTelegraph(enemies, selfPlayer);
     if (threat) {
@@ -244,12 +301,9 @@ export class PartnerAI {
       const escapeDirX = selfPlayer.x < threat.x ? -1 : 1;
       this.desiredMoveX = escapeDirX * 0.7;
       this.desiredMoveY = escapeDirY * 0.95;
-      if (
-        (selfPlayer.state === "IDLE" || selfPlayer.state === "WALK") &&
-        now - this.lastDashAt > 1100
-      ) {
-        this.lastDashAt = now;
-        justPressed.dash = true;
+      if (canAct && dodgeAffordable && threat.stateTimerMs < 260 && now - this.lastDodgeAt > 800) {
+        this.lastDodgeAt = now;
+        justPressed.dodge = true;
       }
       return {
         moveX: this.desiredMoveX,
@@ -257,6 +311,22 @@ export class PartnerAI {
         guardHeld: false,
         justPressed,
       };
+    }
+
+    // 1b. Out of breath: back off and let stamina recover instead of mashing
+    if (
+      !selfPlayer.hasInfiniteStamina?.() &&
+      (selfPlayer.state === "EXHAUSTED" || selfPlayer.stamina < 22)
+    ) {
+      const nearest = this._selectTargetEnemy(enemies, selfPlayer, humanPlayer);
+      if (nearest && Math.abs(nearest.x - selfPlayer.x) < 200) {
+        this.desiredMoveX = selfPlayer.x < nearest.x ? -0.75 : 0.75;
+        this.desiredMoveY = selfPlayer.y < nearest.y ? -0.5 : 0.5;
+      } else {
+        this.desiredMoveX = 0;
+        this.desiredMoveY = 0;
+      }
+      return { moveX: this.desiredMoveX, moveY: this.desiredMoveY, guardHeld: false, justPressed };
     }
 
     // 2. Check item pickup priority

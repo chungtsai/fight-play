@@ -1,6 +1,7 @@
 import Phaser from "phaser";
 import { getCharacterConfig } from "../config/charactersConfig.js";
 import { ITEM_CONFIG, PLAYER_CONFIG } from "../config/combatConfig.js";
+import { EXTENDED_ITEMS } from "../config/stagesConfig.js";
 
 export class Player extends Phaser.GameObjects.Container {
   constructor(scene, x, y, audio, hitFeel, inputManager = null, options = {}) {
@@ -44,6 +45,7 @@ export class Player extends Phaser.GameObjects.Container {
 
     this.nunchakuGraphic = scene.add.graphics();
     this.guardGraphic = scene.add.graphics();
+    this.buffGraphic = scene.add.graphics();
 
     this.playerTag = scene.add
       .text(0, -112, "", {
@@ -63,6 +65,7 @@ export class Player extends Phaser.GameObjects.Container {
       this.sprite,
       this.nunchakuGraphic,
       this.guardGraphic,
+      this.buffGraphic,
       this.playerTag
     ]);
 
@@ -85,6 +88,25 @@ export class Player extends Phaser.GameObjects.Container {
 
     this.meter = 0;
     this.maxMeter = PLAYER_CONFIG.maxMeter;
+
+    // Stamina (體力) & exhaustion
+    this.maxStamina = PLAYER_CONFIG.maxStamina;
+    this.stamina = this.maxStamina;
+    this.lastStaminaSpendAt = -9999;
+    this.pendingExhaust = false;
+    this.lastNoStaminaHintAt = -9999;
+
+    // Dodge roll
+    this.dodgeStartAt = -9999;
+    this.dodgeVx = 0;
+    this.dodgeVy = 0;
+    this.perfectDodgeReady = false;
+
+    // Timed pickup buffs
+    this.staminaInfiniteMs = 0;
+    this.speedBuffMs = 0;
+    this.shieldHits = 0;
+    this.shieldMs = 0;
 
     // Weapon buff state (Nunchaku)
     this.weaponType = null;
@@ -185,8 +207,170 @@ export class Player extends Phaser.GameObjects.Container {
       this.state === "DEAD" ||
       this.state === "KNOCKDOWN" ||
       this.state === "SUPER_ART" ||
-      now < this.wakeupUntil
+      now < this.wakeupUntil ||
+      this.isDodgeInvulnerable(now)
     );
+  }
+
+  isDodgeInvulnerable(now) {
+    return this.state === "DODGE" && now - this.dodgeStartAt <= PLAYER_CONFIG.dodgeIframeMs;
+  }
+
+  /** True while the roll is fresh enough that an attack passing through counts as PERFECT. */
+  isInPerfectDodgeWindow(now) {
+    return (
+      this.state === "DODGE" &&
+      this.perfectDodgeReady &&
+      now - this.dodgeStartAt <= PLAYER_CONFIG.perfectDodgeWindowMs
+    );
+  }
+
+  consumePerfectDodge() {
+    if (!this.perfectDodgeReady) return false;
+    this.perfectDodgeReady = false;
+    this.addMeter(Math.round(PLAYER_CONFIG.meterOnPerfectDodge * this.meterGainMult));
+    this.stamina = Math.min(this.maxStamina, this.stamina + 25);
+    this.hitFeel.spawnFloatingText(this.x, this.y - 92, "PERFECT DODGE!", "parry");
+    this.hitFeel.spawnBlinkEffect?.(this.x - this.dodgeVx * 0.12, this.y, this.x, this.y, 0x67e8f9);
+    this.audio.playDodge?.(true);
+    this._rumble("parry");
+    return true;
+  }
+
+  hasInfiniteStamina() {
+    return this.staminaInfiniteMs > 0;
+  }
+
+  hasSpeedBuff() {
+    return this.speedBuffMs > 0;
+  }
+
+  hasShield() {
+    return this.shieldHits > 0 && this.shieldMs > 0;
+  }
+
+  /** Returns true if a hit was fully absorbed by the 金鐘罩 shield. */
+  tryAbsorbWithShield() {
+    if (!this.hasShield()) return false;
+    this.shieldHits -= 1;
+    if (this.shieldHits <= 0) {
+      this.shieldMs = 0;
+    }
+    this.hitFeel.flashEntity(this.sprite, 0xfde047, 120);
+    this.hitFeel.spawnCycloneRing(this.x, this.y - 44, 46, true);
+    this.hitFeel.spawnFloatingText(
+      this.x,
+      this.y - 88,
+      this.shieldHits > 0 ? `金鐘罩! 剩 ${this.shieldHits}` : "金鐘罩 碎裂!",
+      "buff"
+    );
+    this.audio.playJustGuard();
+    this._rumble("medium");
+    return true;
+  }
+
+  applyItemBuff(type) {
+    if (type === "staminaDrink") {
+      this.stamina = this.maxStamina;
+      this.staminaInfiniteMs = EXTENDED_ITEMS.staminaDrink.durationMs;
+      if (this.state === "EXHAUSTED") {
+        this.state = "IDLE";
+      }
+      this.pendingExhaust = false;
+    } else if (type === "speedShoes") {
+      this.speedBuffMs = EXTENDED_ITEMS.speedShoes.durationMs;
+    } else if (type === "shield") {
+      this.shieldHits = EXTENDED_ITEMS.shield.hits;
+      this.shieldMs = EXTENDED_ITEMS.shield.durationMs;
+    }
+  }
+
+  _staminaCostForMove(move) {
+    if (Number.isFinite(move.staminaCost)) return move.staminaCost;
+    const table = PLAYER_CONFIG.staminaCostByType;
+    let cost = table[move.sfxType] ?? 8;
+    if (move.lungeVx) cost += 2;
+    return cost;
+  }
+
+  /** Spend stamina; returns false (and shows a hint) when the action can't be afforded. */
+  _spendStamina(cost, now, { allowOverdraw = false } = {}) {
+    if (this.hasInfiniteStamina() || cost <= 0) return true;
+    if (this.stamina <= 0 || (!allowOverdraw && this.stamina < cost)) {
+      if (now - this.lastNoStaminaHintAt > 700) {
+        this.lastNoStaminaHintAt = now;
+        this.hitFeel.spawnFloatingText(this.x, this.y - 96, "體力不足!", "guardBreak");
+        this.audio.playWarningTick?.();
+      }
+      return false;
+    }
+    this.stamina = Math.max(0, this.stamina - cost);
+    this.lastStaminaSpendAt = now;
+    if (this.stamina <= 0) {
+      this.pendingExhaust = true;
+    }
+    return true;
+  }
+
+  enterExhausted() {
+    this.pendingExhaust = false;
+    this.state = "EXHAUSTED";
+    this.stateTimerMs = PLAYER_CONFIG.exhaustedDurationMs;
+    this.currentMove = null;
+    this.bufferedAction = null;
+    this.body.setVelocity(0, 0);
+    this.hitFeel.spawnFloatingText(this.x, this.y - 96, "體力耗盡! 喘息中…", "guardBreak");
+    this.audio.playExhausted?.();
+    this._rumble("light");
+  }
+
+  _canStartDodge() {
+    return (
+      this.state === "IDLE" ||
+      this.state === "WALK" ||
+      this.state === "GUARD" ||
+      this.state === "DASH" ||
+      (this.state === "ATTACK" &&
+        this.currentMove &&
+        this.attackElapsedMs >= this.effectiveStartupMs + this.effectiveActiveMs)
+    );
+  }
+
+  startDodge(now, input) {
+    const cost = Math.round(
+      PLAYER_CONFIG.dodgeStaminaCost *
+        (this.hasSpeedBuff() ? EXTENDED_ITEMS.speedShoes.dodgeCostMult : 1)
+    );
+    if (!this._spendStamina(cost, now)) return false;
+
+    const dirX = Math.abs(input?.moveX || 0) > 0.25 ? Math.sign(input.moveX) : 0;
+    let dirY = Math.abs(input?.moveY || 0) > 0.35 ? Math.sign(input.moveY) : 0;
+    if (dirX === 0 && dirY === 0) {
+      // Neutral dodge: sidestep out of the current lane toward the arena centre
+      // (beats charges and laser lanes; a backward roll would get run down by a rush)
+      const bounds = this.scene.physics?.world?.bounds;
+      const midY = bounds ? bounds.y + bounds.height / 2 : 395;
+      dirY = this.y <= midY ? 1 : -1;
+    }
+    const speedMult = this.hasSpeedBuff() ? 1.12 : 1;
+    this.dodgeVx = dirX * PLAYER_CONFIG.dodgeSpeedX * speedMult;
+    this.dodgeVy = dirY * PLAYER_CONFIG.dodgeSpeedY * speedMult;
+    if (dirX !== 0 && dirY !== 0) {
+      this.dodgeVx *= 0.8;
+      this.dodgeVy *= 0.8;
+    }
+
+    this.state = "DODGE";
+    this.dodgeStartAt = now;
+    this.perfectDodgeReady = true;
+    this.stateTimerMs = PLAYER_CONFIG.dodgeDurationMs;
+    this.currentMove = null;
+    this.bufferedAction = null;
+    this.body.setVelocity(this.dodgeVx, this.dodgeVy);
+    this.hitFeel.spawnDustPuff(this.x, this.y, 4);
+    this.audio.playDodge?.(false);
+    this._rumble("light");
+    return true;
   }
 
   isInSuperFlash() {
@@ -233,6 +417,8 @@ export class Player extends Phaser.GameObjects.Container {
     }
     this.health = this.maxHealth;
     this.guardGauge = this.maxGuard;
+    this.stamina = this.maxStamina;
+    this.pendingExhaust = false;
     this.state = "IDLE";
     this.stateTimerMs = 0;
     this.z = 0;
@@ -261,8 +447,24 @@ export class Player extends Phaser.GameObjects.Container {
     const input = this.getControlInput(now, delta, context);
     const jp = input?.justPressed || {};
 
-    if (this.controlMode === "human" && (jp.punch || jp.kick || jp.ex || jp.super || jp.dash)) {
+    if (
+      this.controlMode === "human" &&
+      (jp.punch || jp.kick || jp.ex || jp.super || jp.dash || jp.dodge)
+    ) {
       this.audio.unlock();
+    }
+
+    // Dodge roll: dedicated button, or Guard + Dash / Guard + double-tap
+    const guardHeldNow = Boolean(input?.guardHeld);
+    const wantsDodge =
+      jp.dodge || (guardHeldNow && (jp.dash || jp.dashLeft || jp.dashRight));
+    if (wantsDodge && this._canStartDodge()) {
+      const dodgeInput = { moveX: input?.moveX || 0, moveY: input?.moveY || 0 };
+      if (jp.dashLeft && !jp.dodge) dodgeInput.moveX = -1;
+      if (jp.dashRight && !jp.dodge) dodgeInput.moveX = 1;
+      if (this.startDodge(now, dodgeInput)) {
+        return;
+      }
     }
 
     if (jp.super) {
@@ -323,6 +525,7 @@ export class Player extends Phaser.GameObjects.Container {
   }
 
   startDash(dir) {
+    if (!this._spendStamina(PLAYER_CONFIG.dashStaminaCost, this.scene.time.now)) return;
     this.state = "DASH";
     this.dashDir = dir;
     this.facing = dir;
@@ -343,6 +546,16 @@ export class Player extends Phaser.GameObjects.Container {
   startAttack(moveId) {
     const move = this.charConfig.moves?.[moveId];
     if (!move) return;
+    // Attacks may overdraw the last bit of stamina, which then exhausts after the swing.
+    if (!this._spendStamina(this._staminaCostForMove(move), this.scene.time.now, { allowOverdraw: true })) {
+      this.bufferedAction = null;
+      if (this.state === "ATTACK") {
+        this.currentMove = null;
+        this.state = "IDLE";
+        this.body.setVelocity(0, 0);
+      }
+      return;
+    }
 
     const speedFactor =
       this.hasNunchaku() && !move.id.startsWith("nunchaku")
@@ -570,6 +783,33 @@ export class Player extends Phaser.GameObjects.Container {
       }
     }
 
+    // Timed pickup buffs
+    if (this.staminaInfiniteMs > 0) this.staminaInfiniteMs = Math.max(0, this.staminaInfiniteMs - delta);
+    if (this.speedBuffMs > 0) this.speedBuffMs = Math.max(0, this.speedBuffMs - delta);
+    if (this.shieldMs > 0) {
+      this.shieldMs = Math.max(0, this.shieldMs - delta);
+      if (this.shieldMs <= 0) this.shieldHits = 0;
+    }
+
+    // Stamina regeneration (faster when standing still, slower while guarding)
+    if (this.isAlive() && this.stamina < this.maxStamina) {
+      if (this.state === "EXHAUSTED") {
+        this.stamina = Math.min(
+          this.maxStamina,
+          this.stamina + ((PLAYER_CONFIG.exhaustedRecoverTo * 1000) / PLAYER_CONFIG.exhaustedDurationMs) * (delta / 1000)
+        );
+      } else if (now - this.lastStaminaSpendAt >= PLAYER_CONFIG.staminaRegenDelayMs) {
+        let mult = 1;
+        if (this.state === "IDLE") mult = PLAYER_CONFIG.staminaIdleRegenMult;
+        else if (this.state === "GUARD") mult = PLAYER_CONFIG.staminaGuardRegenMult;
+        else if (this.state === "ATTACK" || this.state === "DODGE" || this.state === "DASH") mult = 0;
+        this.stamina = Math.min(
+          this.maxStamina,
+          this.stamina + (PLAYER_CONFIG.staminaRegenPerSec * mult * delta) / 1000
+        );
+      }
+    }
+
     // Guard gauge auto-regeneration when not guarding or broken
     if (this.state !== "GUARD" && this.state !== "GUARD_BREAK" && this.isAlive()) {
       if (
@@ -596,6 +836,10 @@ export class Player extends Phaser.GameObjects.Container {
     switch (this.state) {
       case "IDLE":
       case "WALK": {
+        if (this.pendingExhaust) {
+          this.enterExhausted();
+          break;
+        }
         if (this.tryTriggerSkillFromBuffer(now)) {
           break;
         }
@@ -678,6 +922,34 @@ export class Player extends Phaser.GameObjects.Container {
         break;
       }
 
+      case "DODGE": {
+        this.stateTimerMs -= delta;
+        const t = 1 - Math.max(0, this.stateTimerMs) / PLAYER_CONFIG.dodgeDurationMs;
+        const ease = t < 0.6 ? 1 : Math.max(0, 1 - (t - 0.6) / 0.4);
+        this.body.setVelocity(this.dodgeVx * ease, this.dodgeVy * ease);
+        if (this.stateTimerMs <= 0) {
+          this.perfectDodgeReady = false;
+          this.body.setVelocity(0, 0);
+          this.state = "IDLE";
+        }
+        break;
+      }
+
+      case "EXHAUSTED": {
+        this.stateTimerMs -= delta;
+        const { moveX = 0, moveY = 0 } = this.currentInput || {};
+        const slow = PLAYER_CONFIG.exhaustedMoveMult;
+        this.body.setVelocity(moveX * this.moveSpeedX * slow, moveY * this.moveSpeedY * slow);
+        if (Math.abs(moveX) > 0.2) {
+          this.facing = moveX > 0 ? 1 : -1;
+        }
+        if (this.stateTimerMs <= 0) {
+          this.stamina = Math.max(this.stamina, PLAYER_CONFIG.exhaustedRecoverTo);
+          this.state = "IDLE";
+        }
+        break;
+      }
+
       case "KNOCKDOWN":
       case "DEAD": {
         this.updateAirborne(delta, now);
@@ -700,7 +972,8 @@ export class Player extends Phaser.GameObjects.Container {
       this.state = "WALK";
       const nx = mag > 1 ? moveX / mag : moveX;
       const ny = mag > 1 ? moveY / mag : moveY;
-      this.body.setVelocity(nx * this.moveSpeedX, ny * this.moveSpeedY);
+      const speedMult = this.hasSpeedBuff() ? EXTENDED_ITEMS.speedShoes.moveMult : 1;
+      this.body.setVelocity(nx * this.moveSpeedX * speedMult, ny * this.moveSpeedY * speedMult);
       if (Math.abs(nx) > 0.12) {
         this.facing = nx > 0 ? 1 : -1;
         this.sprite.setFlipX(this.facing < 0);
@@ -775,6 +1048,9 @@ export class Player extends Phaser.GameObjects.Container {
       this.currentMove = null;
       this.state = "IDLE";
       this.body.setVelocity(0, 0);
+      if (this.pendingExhaust) {
+        this.enterExhausted();
+      }
     }
   }
 
@@ -1277,6 +1553,22 @@ export class Player extends Phaser.GameObjects.Container {
         this.sprite.x = this.facing * (5 + pulse * 3);
         this.sprite.setRotation(this.facing * 0.06);
       }
+    } else if (this.state === "DODGE") {
+      const t = 1 - Math.max(0, this.stateTimerMs) / PLAYER_CONFIG.dodgeDurationMs;
+      const rollDir = this.dodgeVx !== 0 ? Math.sign(this.dodgeVx) : this.facing;
+      this.sprite.setFrame(5);
+      this.sprite.setFlipX(this.facing < 0);
+      this.sprite.setScale(this.baseScale * 1.02, this.baseScale * (0.78 + 0.18 * Math.abs(Math.cos(t * Math.PI))));
+      this.sprite.x = 0;
+      this.sprite.setRotation(rollDir * t * Math.PI * 2 * (this.dodgeVx !== 0 ? 1 : 0));
+      this.sprite.setAlpha(this.isDodgeInvulnerable(now) ? 0.55 : 0.9);
+    } else if (this.state === "EXHAUSTED") {
+      const pant = Math.sin(now * 0.02);
+      this.sprite.setFrame(5);
+      this.sprite.setFlipX(this.facing < 0);
+      this.sprite.setScale(this.baseScale * (1 + pant * 0.02), this.baseScale * (0.95 - pant * 0.025));
+      this.sprite.x = 0;
+      this.sprite.setRotation(this.facing * 0.12);
     } else if (this.state === "DASH") {
       this.sprite.setFrame(1);
       this.sprite.setScale(this.baseScale * 1.04, this.baseScale * 0.96);
@@ -1317,6 +1609,41 @@ export class Player extends Phaser.GameObjects.Container {
     } else if (this.state === "GUARD_BREAK") {
       this.guardGraphic.lineStyle(2, 0xf87171, 0.85);
       this.guardGraphic.strokeCircle(0, -48, 24);
+    }
+
+    // Pickup buff auras, exhaustion sweat & low-stamina warning
+    const bg = this.buffGraphic;
+    bg.clear();
+    if (!this.isAlive()) return;
+    if (this.hasShield()) {
+      const pulse = 0.35 + 0.2 * Math.sin(now * 0.01);
+      bg.lineStyle(2, 0xfde047, pulse + 0.3);
+      bg.strokeEllipse(0, -46 - this.z, 70, 98);
+      bg.fillStyle(0xfde047, pulse * 0.18);
+      bg.fillEllipse(0, -46 - this.z, 70, 98);
+    }
+    if (this.hasSpeedBuff()) {
+      const flick = Math.floor(now / 70) % 2;
+      bg.fillStyle(0xf97316, 0.75);
+      bg.fillTriangle(-this.facing * 14, -4, -this.facing * (30 + flick * 6), -8, -this.facing * 14, -12);
+      bg.fillStyle(0xfacc15, 0.85);
+      bg.fillTriangle(-this.facing * 12, -6, -this.facing * (22 + flick * 4), -8, -this.facing * 12, -10);
+    }
+    if (this.hasInfiniteStamina()) {
+      bg.lineStyle(1.5, 0x60a5fa, 0.6 + 0.3 * Math.sin(now * 0.02));
+      bg.strokeEllipse(0, -2, 58, 18);
+    }
+    if (this.state === "EXHAUSTED") {
+      const drip = (now % 600) / 600;
+      bg.fillStyle(0x93c5fd, 1 - drip);
+      bg.fillCircle(this.facing * 14, -96 + drip * 18, 3);
+      bg.fillCircle(-this.facing * 10, -100 + ((drip + 0.5) % 1) * 18, 2.5);
+    } else if (!this.hasInfiniteStamina() && this.stamina < this.maxStamina * 0.25) {
+      const blink = Math.floor(now / 160) % 2 === 0;
+      if (blink) {
+        bg.fillStyle(0xf97316, 0.9);
+        bg.fillRect(-16, -108 - this.z, 32 * (this.stamina / this.maxStamina) / 0.25, 3);
+      }
     }
   }
 }

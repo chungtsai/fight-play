@@ -5,9 +5,10 @@ import {
   DEFAULT_P2_CHAR_ID,
   getCharacterConfig
 } from "../config/charactersConfig.js";
-import { GAME_HEIGHT, GAME_WIDTH, ITEM_CONFIG } from "../config/combatConfig.js";
+import { GAME_HEIGHT, GAME_WIDTH, ITEM_CONFIG, PLAYER_CONFIG } from "../config/combatConfig.js";
 import {
   DIFFICULTY_PRESETS,
+  EXTENDED_ITEMS,
   STAGES,
   assetUrl,
   buildStageRuntimeConfig,
@@ -17,6 +18,8 @@ import {
 import { HitFeelSystem } from "../systems/HitFeelSystem.js";
 import { CombatSystem } from "../systems/CombatSystem.js";
 import { DropSystem } from "../systems/DropSystem.js";
+import { HazardSystem } from "../systems/HazardSystem.js";
+import { ensureProceduralArt } from "../systems/ProceduralArt.js";
 import { PartnerAI } from "../systems/PartnerAI.js";
 import { Player } from "../entities/Player.js";
 import { Enemy } from "../entities/Enemy.js";
@@ -123,6 +126,9 @@ export class StreetScene extends Phaser.Scene {
     this.gameOver = false;
     this.stageCleared = false;
     this.wasInSuperFlash = false;
+    this.cinematic = null;
+    this.slowMoUntil = 0;
+    this.slowMoScale = 1;
 
     this.currentZoneIndex = 0;
     this.zoneState = "ADVANCING";
@@ -131,14 +137,19 @@ export class StreetScene extends Phaser.Scene {
     this.remainingZoneEnemies = 0;
     this.stageStats = {
       justGuardCount: 0,
-      damageTaken: 0
+      damageTaken: 0,
+      perfectDodgeCount: 0,
+      rushRepelCount: 0
     };
+
+    ensureProceduralArt(this);
 
     this.hitFeel = new HitFeelSystem(this, this.audio);
     this.dropSystem = new DropSystem(this, this.audio, this.hitFeel, {
       onBonusScore: (pts) => {
         this.score += pts;
-      }
+      },
+      onFirecracker: (player, x, y) => this.detonateFirecracker(player, x, y)
     });
     this.combat = new CombatSystem(
       this,
@@ -152,10 +163,33 @@ export class StreetScene extends Phaser.Scene {
         },
         onPlayerDamaged: (dmg) => {
           this.stageStats.damageTaken += dmg;
+        },
+        onPerfectDodge: () => {
+          this.stageStats.perfectDodgeCount += 1;
+          this.triggerSlowMo(PLAYER_CONFIG.perfectDodgeSlowMs, PLAYER_CONFIG.perfectDodgeSlowScale);
+        },
+        onRushRepelled: () => {
+          this.stageStats.rushRepelCount += 1;
         }
       },
       this.inputManager
     );
+
+    this.hazards = new HazardSystem(this, this.hitFeel, this.audio, {
+      onPlayerHit: (player, dmg, dirX, now, opts) =>
+        this.combat.applyHazardHit(player, dmg, dirX, now, opts),
+      onPlayerDodged: (player, now) => this.combat.handleDodgeThrough(player, now),
+      onEnemyHit: (enemy, dmg, dirX) => {
+        const killed = enemy.applyBowlingImpact(dmg, dirX);
+        if (killed) this.handleEnemyKilled(enemy);
+      }
+    });
+
+    this.slowMoOverlay = this.add
+      .rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x22d3ee, 0.1)
+      .setScrollFactor(0)
+      .setDepth(845)
+      .setVisible(false);
 
     this.createAnimations();
     this.drawNeonStreet();
@@ -419,6 +453,14 @@ export class StreetScene extends Phaser.Scene {
         repeat: -1
       });
     }
+    if (!this.anims.exists("mech-walk") && this.textures.exists("mech")) {
+      this.anims.create({
+        key: "mech-walk",
+        frames: this.anims.generateFrameNumbers("mech", { start: 0, end: 1 }),
+        frameRate: 4,
+        repeat: -1
+      });
+    }
     if (!this.anims.exists("boss-walk")) {
       this.anims.create({
         key: "boss-walk",
@@ -648,18 +690,13 @@ export class StreetScene extends Phaser.Scene {
 
     this.game.events.emit("hud:go", { visible: false });
 
-    const bossName = this.runtimeCfg.bossCfg?.name || "魔王";
-    const midBossName = this.runtimeCfg.midBossCfg?.name || "中頭目";
-    const bannerText = zone.isBossZone
-      ? `WARNING! ${zone.title}\n關底魔王『${bossName}』登場！`
-      : zone.isMidBossZone
-        ? `MID-BOSS! ${zone.title}\n中頭目『${midBossName}』現身！`
-        : zone.title;
-
-    this.game.events.emit("hud:banner", {
-      text: bannerText,
-      durationMs: zone.isBossZone ? 2400 : zone.isMidBossZone ? 2100 : 1700
-    });
+    // Boss zones get the full-screen entrance cinematic instead of a text banner
+    if (!zone.isBossZone) {
+      this.game.events.emit("hud:banner", {
+        text: zone.isMidBossZone ? `${zone.title}\n⚠ 中頭目氣息逼近…` : zone.title,
+        durationMs: zone.isMidBossZone ? 2000 : 1700
+      });
+    }
 
     this.pendingWaveQueue = zone.waves.flat();
     this.totalZoneEnemies = this.pendingWaveQueue.length;
@@ -694,6 +731,7 @@ export class StreetScene extends Phaser.Scene {
       this.boss = boss;
       this.enemies.push(boss);
       this.audio?.playBgm(this.runtimeCfg.stage.bossBgmKey, { loop: true });
+      this.startBossIntro(boss, { minor: false });
       return;
     }
 
@@ -714,10 +752,7 @@ export class StreetScene extends Phaser.Scene {
       midBoss.countsForZone = true;
       this.activeMidBoss = midBoss;
       this.enemies.push(midBoss);
-      this.game.events.emit("hud:banner", {
-        text: `MID-BOSS! ${this.runtimeCfg.midBossCfg.name}`,
-        durationMs: 1800
-      });
+      this.startBossIntro(midBoss, { minor: true });
       return;
     }
 
@@ -730,8 +765,139 @@ export class StreetScene extends Phaser.Scene {
 
   handleBossPhaseChange(boss, phase) {
     if (!boss || !boss.active) return;
-    this.hitFeel.spawnFloatingText(boss.x, boss.y - 154, `PHASE ${phase} 覺醒！`, "crit");
+    this.hitFeel.spawnFloatingText(boss.x, boss.y + boss.headY - 44, `PHASE ${phase} 覺醒！`, "crit");
     this.hitFeel.shake(7, 220);
+    this.game.events.emit("hud:alert", {
+      text: boss.isMech ? `⚠ OVERDRIVE PHASE ${phase} ⚠` : `⚠ PHASE ${phase} ⚠`,
+      durationMs: 1200
+    });
+    this.dropSystem.onBossPhaseChange(this.players, boss);
+  }
+
+  /**
+   * Boss / mid-boss entrance: freeze the fight, pan & zoom to the boss as it drops in,
+   * and show the full-screen WARNING banner in the HUD.
+   */
+  startBossIntro(enemy, { minor = false } = {}) {
+    const now = this.time.now;
+    const cfg = enemy.cfg || {};
+    const durationMs = minor ? 1900 : 3200;
+    this.cinematic = { enemy, until: now + durationMs, minor };
+    this.hazards?.clear();
+
+    enemy.startIntro(minor ? 300 : 620, (e) => this.onBossLanded(e, minor));
+
+    for (const p of this.players) {
+      if (!p?.body) continue;
+      p.body.setVelocity(0, 0);
+      if (p.state === "WALK" || p.state === "DASH" || p.state === "DODGE") {
+        p.state = "IDLE";
+      }
+      p.bufferedAction = null;
+    }
+
+    const cam = this.cameras.main;
+    cam.stopFollow();
+    cam.pan(enemy.x, GAME_HEIGHT / 2, 650, "Sine.easeInOut");
+    cam.zoomTo(minor ? 1.08 : 1.18, 650, "Sine.easeInOut");
+
+    this.game.events.emit("hud:banner", { text: "", durationMs: 1 });
+    this.game.events.emit("hud:bossIntro", {
+      name: cfg.name || "BOSS",
+      title: minor ? "MID-BOSS // 中頭目" : cfg.title || `STAGE ${this.runtimeCfg.stage.id} BOSS`,
+      stars: minor ? "" : cfg.tierStars || "",
+      minor,
+      isMech: Boolean(cfg.isMech),
+      durationMs
+    });
+    this.audio?.playAlarm?.(minor ? 1 : 3);
+    this.audio?.duckBgm?.(0.35, durationMs);
+  }
+
+  onBossLanded(enemy, minor) {
+    if (!enemy?.active) return;
+    this.hitFeel.shake(minor ? 7 : 13, minor ? 260 : 420);
+    this.hitFeel.spawnBossShockwave(enemy.x, enemy.y);
+    this.hitFeel.spawnDustPuff(enemy.x - 30, enemy.y, 6);
+    this.hitFeel.spawnDustPuff(enemy.x + 30, enemy.y, 6);
+    if (enemy.isMech) {
+      this.audio?.playExplosion?.(true);
+      this.hitFeel.spawnGroundSlamWave?.(enemy.x, enemy.y, 0xf43f5e, 1.4);
+    } else {
+      this.audio?.playBossSlam();
+    }
+    this.hitFeel.spawnFloatingText(
+      enemy.x,
+      enemy.y + enemy.headY - 30,
+      enemy.isMech ? "SYSTEM ONLINE" : minor ? "!!" : "咆哮!!",
+      "crit"
+    );
+  }
+
+  endBossIntro() {
+    const cin = this.cinematic;
+    this.cinematic = null;
+    const cam = this.cameras.main;
+    cam.zoomTo(1, 380, "Sine.easeInOut");
+    cam.startFollow(this.cameraFocus, true, 0.1, 0.1);
+    if (cin?.enemy?.active) {
+      cin.enemy.endIntro(this.time.now);
+    }
+  }
+
+  triggerSlowMo(durationMs, scale) {
+    this.slowMoUntil = this.time.now + durationMs;
+    this.slowMoScale = scale;
+    this.game.events.emit("hud:alert", { text: "PERFECT DODGE — 反擊時間!", durationMs: 700, color: "#67e8f9" });
+  }
+
+  detonateFirecracker(player, x, y) {
+    const cfg = EXTENDED_ITEMS.firecracker;
+    this.hitFeel.spawnBossShockwave(x, y);
+    this.hitFeel.spawnGroundSlamWave?.(x, y, 0xef4444, 1.2);
+    for (let i = 0; i < 6; i += 1) {
+      this.time.delayedCall(i * 70, () => {
+        if (!this.sys.isActive()) return;
+        this.hitFeel.spawnHitSparks(
+          x + Phaser.Math.Between(-90, 90),
+          y - Phaser.Math.Between(10, 60),
+          i % 2 === 0 ? 1 : -1,
+          "finisher"
+        );
+      });
+    }
+    this.audio?.playExplosion?.(true);
+    this.hitFeel.shake(8, 220);
+    player.pendingSkillHits.push({
+      kind: "ex",
+      shape: "radial",
+      tickIndex: 0,
+      isFinisher: true,
+      damage: cfg.damage,
+      rangeX: cfg.rangeX,
+      rangeY: cfg.rangeY,
+      breaksArmor: true,
+      knockbackVx: 320,
+      launchVz: 230,
+      knockdown: true,
+      bowlingDamage: 10,
+      hitstopMs: 90,
+      shake: { intensity: 9, duration: 220 }
+    });
+  }
+
+  playMechDeathExplosions(x, y, headY) {
+    for (let i = 0; i < 8; i += 1) {
+      this.time.delayedCall(i * 140, () => {
+        if (!this.sys.isActive()) return;
+        const ex = x + Phaser.Math.Between(-70, 70);
+        const ey = y + Phaser.Math.Between(Math.round(headY * 0.9), -10);
+        this.hitFeel.spawnHitSparks(ex, ey, i % 2 === 0 ? 1 : -1, "finisher");
+        this.hitFeel.spawnBossShockwave(ex, Math.max(ey, y - 20));
+        this.audio?.playExplosion?.(i === 7);
+        this.hitFeel.shake(i === 7 ? 14 : 6, i === 7 ? 420 : 140);
+      });
+    }
   }
 
   unlockCurrentZone() {
@@ -743,11 +909,24 @@ export class StreetScene extends Phaser.Scene {
     );
     this.cameras.main.setBounds(0, 0, this.worldWidth, GAME_HEIGHT);
 
+    const clearedZone = this.stageZones[this.currentZoneIndex];
     this.currentZoneIndex += 1;
     this.zoneState = "ADVANCING";
     this.pendingWaveQueue = [];
     this.totalZoneEnemies = 0;
     this.remainingZoneEnemies = 0;
+
+    const nextZone = this.stageZones[this.currentZoneIndex];
+    const lead = this._getAlivePlayers()[0] || this.player;
+    const rewardX = Phaser.Math.Clamp(
+      (lead?.x || 0) + 70,
+      (clearedZone?.lockMinX ?? 0) + 60,
+      (clearedZone?.lockMaxX ?? this.worldWidth) - 60
+    );
+    const rewardY = (this.arenaBounds.top + this.arenaBounds.bottom) / 2;
+    this.dropSystem.onZoneCleared(this.players, rewardX, rewardY, {
+      preBoss: Boolean(nextZone?.isBossZone)
+    });
 
     this.game.events.emit("hud:go", { visible: true });
     this.audio?.playGoChime();
@@ -796,6 +975,11 @@ export class StreetScene extends Phaser.Scene {
 
     if (enemy.isBoss) {
       this.boss = null;
+      this.hazards?.clear();
+      if (this.cinematic) this.endBossIntro();
+      if (enemy.isMech) {
+        this.playMechDeathExplosions(enemy.x, enemy.y, enemy.headY);
+      }
       this.stageCleared = true;
       this.gameOver = true;
       this.zoneState = "CLEARED_ALL";
@@ -815,7 +999,7 @@ export class StreetScene extends Phaser.Scene {
         }
       }
 
-      this.time.delayedCall(1100, () => {
+      this.time.delayedCall(enemy.isMech ? 1600 : 1100, () => {
         if (!this.sys.isActive()) return;
         const clearTimeMs = Math.max(1000, Math.round(this.elapsedMs));
         const parTimeMs = this.runtimeCfg.parTimeMs;
@@ -1031,6 +1215,32 @@ export class StreetScene extends Phaser.Scene {
       return;
     }
 
+    // Boss entrance cinematic: everything but the boss drop-in is frozen
+    if (this.cinematic) {
+      if (time >= this.cinematic.until || !this.cinematic.enemy?.active) {
+        this.endBossIntro();
+      } else {
+        for (const p of this.players) {
+          if (p?.body) p.body.setVelocity(0, 0);
+        }
+        for (const enemy of this.enemies) {
+          if (enemy === this.cinematic.enemy) {
+            enemy.updateAI(delta, time, this.players, false);
+          } else if (enemy.body) {
+            enemy.body.setVelocity(0, 0);
+          }
+        }
+        this.emitHudState();
+        return;
+      }
+    }
+
+    const slowMoActive = time < this.slowMoUntil;
+    const enemyDelta = slowMoActive ? delta * this.slowMoScale : delta;
+    if (this.slowMoOverlay.visible !== slowMoActive) {
+      this.slowMoOverlay.setVisible(slowMoActive);
+    }
+
     const aiContext = {
       players: this.players,
       enemies: this.enemies,
@@ -1061,8 +1271,20 @@ export class StreetScene extends Phaser.Scene {
     } else {
       const tokenHolders = this.assignAttackTokens();
       for (const enemy of this.enemies) {
-        enemy.updateAI(delta, time, this.players, tokenHolders.has(enemy));
+        // Undo last frame's slow-mo velocity scaling so AI logic sees true velocities
+        if (enemy.body && enemy._velScale) {
+          enemy.body.velocity.x /= enemy._velScale;
+          enemy.body.velocity.y /= enemy._velScale;
+          enemy._velScale = 0;
+        }
+        enemy.updateAI(enemyDelta, time, this.players, tokenHolders.has(enemy));
+        if (slowMoActive && enemy.active && enemy.body) {
+          enemy.body.velocity.x *= this.slowMoScale;
+          enemy.body.velocity.y *= this.slowMoScale;
+          enemy._velScale = this.slowMoScale;
+        }
       }
+      this.hazards.update(enemyDelta, this.players, this.enemies, time);
     }
 
     if (!this.gameOver && !this.stageCleared) {
@@ -1101,6 +1323,15 @@ export class StreetScene extends Phaser.Scene {
       guardBroken: player.state === "GUARD_BREAK",
       meter: player.meter,
       maxMeter: player.maxMeter,
+      stamina: player.stamina,
+      maxStamina: player.maxStamina,
+      exhausted: player.state === "EXHAUSTED",
+      buffs: {
+        staminaInfiniteMs: player.staminaInfiniteMs,
+        speedBuffMs: player.speedBuffMs,
+        shieldHits: player.shieldHits,
+        shieldMs: player.shieldMs
+      },
       nunchaku: player.hasNunchaku()
         ? {
             remainingMs: player.weaponRemainingMs,

@@ -65,7 +65,31 @@ export const EXTENDED_ITEMS = {
   smallBaozi: { type: "smallBaozi", label: "小籠包", healAmount: 20 },
   baozi: { type: "baozi", label: "大肉包", healAmount: 35 },
   bento: { type: "bento", label: "夜市雞腿便當", healAmount: 60 },
-  energyDrink: { type: "energyDrink", label: "機能能量飲", meterAmount: 50 }
+  energyDrink: { type: "energyDrink", label: "機能能量飲", meterAmount: 50 },
+  staminaDrink: {
+    type: "staminaDrink",
+    label: "運動飲料",
+    durationMs: 12000,
+    desc: "體力全滿＋12秒體力無限"
+  },
+  shield: { type: "shield", label: "金鐘罩護符", hits: 2, durationMs: 25000, desc: "抵擋 2 次傷害" },
+  speedShoes: {
+    type: "speedShoes",
+    label: "風火輪球鞋",
+    durationMs: 15000,
+    moveMult: 1.3,
+    dodgeCostMult: 0.5,
+    desc: "移速+30%・閃避體力減半"
+  },
+  firecracker: {
+    type: "firecracker",
+    label: "鞭炮串",
+    damage: 32,
+    rangeX: 210,
+    rangeY: 80,
+    desc: "撿起即引爆，炸飛周圍敵人"
+  },
+  coinBag: { type: "coinBag", label: "金幣袋", score: 400 }
 };
 
 export const BOSS_CATALOG = {
@@ -73,16 +97,17 @@ export const BOSS_CATALOG = {
     id: "boss_tiger",
     type: "boss_tiger",
     name: "夜王・赤虎",
+    title: "STAGE 1 BOSS // 夜市之王",
     tier: 1,
     tierStars: "★☆☆☆☆",
     isBoss: true,
     hp: 520,
     speedX: 88,
     speedY: 56,
-    attackRangeX: 112,
-    attackRangeY: 36,
-    slamRangeX: 165,
-    slamRangeY: 56,
+    attackRangeX: 138,
+    attackRangeY: 40,
+    slamRangeX: 190,
+    slamRangeY: 62,
     lightDamage: 12,
     heavyDamage: 22,
     slamDamage: 26,
@@ -98,23 +123,24 @@ export const BOSS_CATALOG = {
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     tint: 0xffffff,
-    scale: 1.26,
+    scale: 1.85,
     score: 2500
   },
   boss_shark: {
     id: "boss_shark",
     type: "boss_shark",
     name: "鐵錨・巨鯊",
+    title: "STAGE 2 BOSS // 碼頭霸主",
     tier: 2,
     tierStars: "★★☆☆☆",
     isBoss: true,
     hp: 720,
     speedX: 95,
     speedY: 62,
-    attackRangeX: 118,
-    attackRangeY: 38,
-    slamRangeX: 175,
-    slamRangeY: 60,
+    attackRangeX: 146,
+    attackRangeY: 42,
+    slamRangeX: 200,
+    slamRangeY: 66,
     lightDamage: 15,
     heavyDamage: 26,
     slamDamage: 30,
@@ -131,23 +157,24 @@ export const BOSS_CATALOG = {
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     tint: 0x38bdf8,
-    scale: 1.32,
+    scale: 1.95,
     score: 3500
   },
   boss_viper: {
     id: "boss_viper",
     type: "boss_viper",
     name: "霓虹幻影・紫蛇",
+    title: "STAGE 3 BOSS // 地鐵幻影刺客",
     tier: 3,
     tierStars: "★★★☆☆",
     isBoss: true,
     hp: 920,
     speedX: 122,
     speedY: 80,
-    attackRangeX: 116,
-    attackRangeY: 38,
-    slamRangeX: 170,
-    slamRangeY: 58,
+    attackRangeX: 140,
+    attackRangeY: 42,
+    slamRangeX: 190,
+    slamRangeY: 62,
     lightDamage: 17,
     heavyDamage: 28,
     slamDamage: 32,
@@ -163,23 +190,24 @@ export const BOSS_CATALOG = {
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     tint: 0xc084fc,
-    scale: 1.26,
+    scale: 1.8,
     score: 4800
   },
   boss_dragon: {
     id: "boss_dragon",
     type: "boss_dragon",
     name: "雷霆戰神・黑龍",
+    title: "STAGE 4 BOSS // 天台雷霆戰神",
     tier: 4,
     tierStars: "★★★★☆",
     isBoss: true,
     hp: 1180,
     speedX: 110,
     speedY: 72,
-    attackRangeX: 122,
-    attackRangeY: 40,
-    slamRangeX: 185,
-    slamRangeY: 64,
+    attackRangeX: 150,
+    attackRangeY: 44,
+    slamRangeX: 210,
+    slamRangeY: 70,
     lightDamage: 20,
     heavyDamage: 32,
     slamDamage: 36,
@@ -199,52 +227,49 @@ export const BOSS_CATALOG = {
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     tint: 0xfbbf24,
-    scale: 1.35,
+    scale: 2.0,
     score: 6500
   },
   boss_shura: {
     id: "boss_shura",
     type: "boss_shura",
-    name: "霓虹帝王・修羅霸主",
+    name: "修羅霸主・機甲巨神 Ω",
+    title: "FINAL BOSS // 戰略殲滅機甲",
     tier: 5,
     tierStars: "★★★★★",
     isBoss: true,
-    hp: 1500,
-    speedX: 126,
-    speedY: 82,
-    attackRangeX: 126,
-    attackRangeY: 42,
-    slamRangeX: 195,
-    slamRangeY: 68,
-    lightDamage: 23,
-    heavyDamage: 36,
-    slamDamage: 42,
-    lightGuardCost: 38,
-    heavyGuardCost: 64,
-    lightTelegraphMs: 400,
-    heavyTelegraphMs: 650,
-    slamTelegraphMs: 700,
-    cooldownMs: 920,
+    isMech: true,
+    hp: 1650,
+    speedX: 96,
+    speedY: 64,
+    attackRangeX: 156,
+    attackRangeY: 46,
+    slamRangeX: 230,
+    slamRangeY: 76,
+    lightDamage: 22,
+    heavyDamage: 34,
+    slamDamage: 40,
+    missileDamage: 24,
+    laserDamage: 30,
+    lightGuardCost: 36,
+    heavyGuardCost: 60,
+    lightTelegraphMs: 440,
+    heavyTelegraphMs: 700,
+    slamTelegraphMs: 760,
+    cooldownMs: 1050,
     phaseThresholds: [0.7, 0.35],
     superArmorOnHeavy: true,
     rageArmorPhase: 3,
-    moveset: [
-      "comboFlurry",
-      "blinkStrike",
-      "doubleCharge",
-      "whirlwind",
-      "thunderNova",
-      "groundSlam"
-    ],
+    moveset: ["light", "rocketRush", "missileBarrage", "laserSweep", "groundSlam", "bombRain"],
     summons: [
       { threshold: 0.7, adds: ["heavy", "bruiser"] },
       { threshold: 0.35, adds: ["heavy", "kicker", "bruiser"] }
     ],
-    spriteKey: "boss",
-    walkAnimKey: "boss-walk",
-    tint: 0xf43f5e,
-    scale: 1.4,
-    score: 10000
+    spriteKey: "mech",
+    walkAnimKey: "mech-walk",
+    tint: 0xffffff,
+    scale: 2.15,
+    score: 12000
   },
 
   midboss_1: {
@@ -266,12 +291,22 @@ export const BOSS_CATALOG = {
     telegraphMs: 620,
     cooldownMs: 1650,
     score: 900,
-    scale: 1.15,
+    scale: 1.45,
     tint: 0xf97316,
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     dropChance: 1.0,
-    guaranteedDrop: "bento"
+    guaranteedDrop: "bento",
+    rush: {
+      label: "⚠ 頭目衝撞!",
+      chance: 0.45,
+      minDist: 130,
+      maxDist: 400,
+      speed: 450,
+      telegraphMs: 640,
+      damage: 20,
+      guardCost: 40
+    }
   },
   midboss_2: {
     id: "midboss_2",
@@ -292,12 +327,22 @@ export const BOSS_CATALOG = {
     telegraphMs: 590,
     cooldownMs: 1550,
     score: 1200,
-    scale: 1.17,
+    scale: 1.5,
     tint: 0x0ea5e9,
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     dropChance: 1.0,
-    guaranteedDrop: "bento"
+    guaranteedDrop: "bento",
+    rush: {
+      label: "⚠ 頭目衝撞!",
+      chance: 0.45,
+      minDist: 130,
+      maxDist: 400,
+      speed: 450,
+      telegraphMs: 640,
+      damage: 20,
+      guardCost: 40
+    }
   },
   midboss_3: {
     id: "midboss_3",
@@ -318,12 +363,22 @@ export const BOSS_CATALOG = {
     telegraphMs: 550,
     cooldownMs: 1420,
     score: 1500,
-    scale: 1.16,
+    scale: 1.45,
     tint: 0xa855f7,
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     dropChance: 1.0,
-    guaranteedDrop: "bento"
+    guaranteedDrop: "bento",
+    rush: {
+      label: "⚠ 頭目衝撞!",
+      chance: 0.45,
+      minDist: 130,
+      maxDist: 400,
+      speed: 450,
+      telegraphMs: 640,
+      damage: 20,
+      guardCost: 40
+    }
   },
   midboss_4: {
     id: "midboss_4",
@@ -344,12 +399,22 @@ export const BOSS_CATALOG = {
     telegraphMs: 530,
     cooldownMs: 1350,
     score: 1900,
-    scale: 1.2,
+    scale: 1.55,
     tint: 0xeab308,
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     dropChance: 1.0,
-    guaranteedDrop: "bento"
+    guaranteedDrop: "bento",
+    rush: {
+      label: "⚠ 頭目衝撞!",
+      chance: 0.45,
+      minDist: 130,
+      maxDist: 400,
+      speed: 450,
+      telegraphMs: 640,
+      damage: 20,
+      guardCost: 40
+    }
   },
   midboss_5: {
     id: "midboss_5",
@@ -370,12 +435,22 @@ export const BOSS_CATALOG = {
     telegraphMs: 500,
     cooldownMs: 1260,
     score: 2400,
-    scale: 1.22,
+    scale: 1.6,
     tint: 0xe11d48,
     spriteKey: "boss",
     walkAnimKey: "boss-walk",
     dropChance: 1.0,
-    guaranteedDrop: "bento"
+    guaranteedDrop: "bento",
+    rush: {
+      label: "⚠ 頭目衝撞!",
+      chance: 0.45,
+      minDist: 130,
+      maxDist: 400,
+      speed: 450,
+      telegraphMs: 640,
+      damage: 20,
+      guardCost: 40
+    }
   }
 };
 
@@ -463,30 +538,32 @@ function buildStageZones({ zoneTitles, midBossId, bossId, earlyMix, midMix, late
 }
 
 function buildStageProps() {
+  // Only a handful of crates are guaranteed (weapon early, supplies before mid-boss/boss);
+  // the rest roll through the Drop Director so drops follow player need.
   const layout = [
     { x: 320, y: 390, type: "crate", guaranteedItem: "nunchaku" },
     { x: 640, y: 440, type: "barrel" },
-    { x: 960, y: 365, type: "crate", guaranteedItem: "smallBaozi" },
+    { x: 960, y: 365, type: "crate" },
     { x: 1290, y: 425, type: "barrel" },
-    { x: 1620, y: 370, type: "crate", guaranteedItem: "energyDrink" },
+    { x: 1620, y: 370, type: "crate", guaranteedItem: "staminaDrink" },
     { x: 1940, y: 445, type: "barrel" },
-    { x: 2240, y: 365, type: "crate", guaranteedItem: "baozi" },
-    { x: 2580, y: 430, type: "barrel" },
-    { x: 2920, y: 375, type: "crate", guaranteedItem: "nunchaku" },
-    { x: 3220, y: 440, type: "barrel", guaranteedItem: "bento" },
+    { x: 2240, y: 365, type: "crate" },
+    { x: 2580, y: 430, type: "barrel", guaranteedItem: "firecracker" },
+    { x: 2920, y: 375, type: "crate", guaranteedItem: "shield" },
+    { x: 3220, y: 440, type: "barrel" },
     { x: 3560, y: 360, type: "crate" },
-    { x: 3890, y: 435, type: "barrel", guaranteedItem: "energyDrink" },
-    { x: 4210, y: 375, type: "crate", guaranteedItem: "baozi" },
-    { x: 4540, y: 445, type: "barrel" },
+    { x: 3890, y: 435, type: "barrel", guaranteedItem: "coinBag" },
+    { x: 4210, y: 375, type: "crate" },
+    { x: 4540, y: 445, type: "barrel", guaranteedItem: "speedShoes" },
     { x: 4860, y: 365, type: "crate", guaranteedItem: "nunchaku" },
-    { x: 5180, y: 430, type: "barrel", guaranteedItem: "smallBaozi" },
-    { x: 5490, y: 370, type: "crate", guaranteedItem: "bento" },
-    { x: 5820, y: 440, type: "barrel" },
-    { x: 6140, y: 365, type: "crate", guaranteedItem: "energyDrink" },
-    { x: 6460, y: 435, type: "barrel", guaranteedItem: "baozi" },
-    { x: 6780, y: 375, type: "crate", guaranteedItem: "nunchaku" },
-    { x: 7060, y: 440, type: "barrel", guaranteedItem: "bento" },
-    { x: 7310, y: 365, type: "crate", guaranteedItem: "energyDrink" },
+    { x: 5180, y: 430, type: "barrel" },
+    { x: 5490, y: 370, type: "crate" },
+    { x: 5820, y: 440, type: "barrel", guaranteedItem: "firecracker" },
+    { x: 6140, y: 365, type: "crate" },
+    { x: 6460, y: 435, type: "barrel" },
+    { x: 6780, y: 375, type: "crate", guaranteedItem: "staminaDrink" },
+    { x: 7060, y: 440, type: "barrel" },
+    { x: 7310, y: 365, type: "crate", guaranteedItem: "shield" },
     { x: 7500, y: 425, type: "barrel" }
   ];
   return layout.map((prop) => ({ ...prop }));
@@ -991,6 +1068,18 @@ function cloneEnemyWithDifficulty(rawCfg, difficulty) {
   if (typeof rawCfg.damage === "number") {
     cloned.damage = Math.max(1, Math.round(rawCfg.damage * difficulty.enemyDmgMult));
   }
+  if (typeof rawCfg.missileDamage === "number") {
+    cloned.missileDamage = Math.max(1, Math.round(rawCfg.missileDamage * difficulty.enemyDmgMult));
+  }
+  if (typeof rawCfg.laserDamage === "number") {
+    cloned.laserDamage = Math.max(1, Math.round(rawCfg.laserDamage * difficulty.enemyDmgMult));
+  }
+  if (rawCfg.rush) {
+    cloned.rush = {
+      ...rawCfg.rush,
+      damage: Math.max(1, Math.round(rawCfg.rush.damage * difficulty.enemyDmgMult))
+    };
+  }
   if (Array.isArray(rawCfg.phaseThresholds)) {
     cloned.phaseThresholds = [...rawCfg.phaseThresholds];
   }
@@ -1057,12 +1146,12 @@ function buildCondensedZones(stage) {
 function buildCondensedProps() {
   return [
     { x: 380, y: 390, type: "crate", guaranteedItem: "nunchaku" },
-    { x: 920, y: 435, type: "barrel", guaranteedItem: "smallBaozi" },
-    { x: 1320, y: 370, type: "crate", guaranteedItem: "energyDrink" },
-    { x: 1740, y: 430, type: "barrel", guaranteedItem: "bento" },
-    { x: 2140, y: 375, type: "crate", guaranteedItem: "nunchaku" },
-    { x: 2560, y: 440, type: "barrel", guaranteedItem: "baozi" },
-    { x: 2980, y: 365, type: "crate", guaranteedItem: "bento" }
+    { x: 920, y: 435, type: "barrel" },
+    { x: 1320, y: 370, type: "crate", guaranteedItem: "staminaDrink" },
+    { x: 1740, y: 430, type: "barrel", guaranteedItem: "firecracker" },
+    { x: 2140, y: 375, type: "crate" },
+    { x: 2560, y: 440, type: "barrel", guaranteedItem: "shield" },
+    { x: 2980, y: 365, type: "crate" }
   ];
 }
 

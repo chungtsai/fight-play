@@ -41,6 +41,7 @@ export class UIScene extends Phaser.Scene {
     this.createScoreAndComboHud();
     this.createBossBar();
     this.createBannersAndToasts();
+    this.createBossIntroOverlay();
     this.createPauseOverlay();
     this.createGameOverOverlay();
     this.createClearOverlay();
@@ -56,6 +57,10 @@ export class UIScene extends Phaser.Scene {
     this.onGameOver = (data) => this.handleGameOver(data);
     this.onGamepad = (data) => this.handleGamepadToast(data);
     this.onReset = () => this.handleReset();
+    this.onBossIntro = (data) => this.handleBossIntro(data);
+    this.onAlert = (data) => this.handleAlert(data);
+    this.game.events.on("hud:bossIntro", this.onBossIntro);
+    this.game.events.on("hud:alert", this.onAlert);
 
     this.game.events.on("hud:state", this.onState);
     this.game.events.on("hud:combo", this.onCombo);
@@ -77,6 +82,8 @@ export class UIScene extends Phaser.Scene {
       this.game.events.off("hud:gameover", this.onGameOver);
       this.game.events.off("hud:gamepad", this.onGamepad);
       this.game.events.off("hud:reset", this.onReset);
+      this.game.events.off("hud:bossIntro", this.onBossIntro);
+      this.game.events.off("hud:alert", this.onAlert);
     });
   }
 
@@ -130,18 +137,38 @@ export class UIScene extends Phaser.Scene {
       fontSize: "10px",
       color: "#93c5fd"
     });
-    const guardBarWidth = 114;
+    const guardBarWidth = 70;
     const guardBg = this.add.rectangle(112, 45, guardBarWidth, 7, 0x1e293b).setOrigin(0, 0);
     const guardBar = this.add.rectangle(112, 45, guardBarWidth, 7, 0x38bdf8).setOrigin(0, 0);
 
+    const staminaLabel = this.add.text(188, 43, "STA", {
+      fontFamily: "'DM Mono', sans-serif",
+      fontSize: "10px",
+      color: "#86efac"
+    });
+    const staminaBarWidth = 84;
+    const staminaBg = this.add.rectangle(214, 45, staminaBarWidth, 7, 0x1e293b).setOrigin(0, 0);
+    const staminaBar = this.add.rectangle(214, 45, staminaBarWidth, 7, 0x4ade80).setOrigin(0, 0);
+
     const roleText = this.add
-      .text(298, 43, playerIndex === 0 ? "PLAYER 1" : "CPU", {
+      .text(36, 84, playerIndex === 0 ? "PLAYER 1" : "CPU", {
         fontFamily: "'DM Mono', sans-serif",
-        fontSize: "10px",
+        fontSize: "8px",
         fontStyle: "bold",
         color: "#94a3b8"
       })
-      .setOrigin(1, 0);
+      .setOrigin(0.5, 0.5);
+
+    const chipsText = this.add
+      .text(4, panelH + 3, "", {
+        fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
+        fontSize: "11px",
+        fontStyle: "bold",
+        color: "#fde68a",
+        stroke: "#0b1120",
+        strokeThickness: 4
+      })
+      .setOrigin(0, 0);
 
     const meterBarWidth = 136;
     const bar1Label = this.add.text(72, 58, "BAR1", {
@@ -183,7 +210,11 @@ export class UIScene extends Phaser.Scene {
       guardLabel,
       guardBg,
       guardBar,
+      staminaLabel,
+      staminaBg,
+      staminaBar,
       roleText,
+      chipsText,
       bar1Label,
       meterBg1,
       meterBar1,
@@ -232,6 +263,13 @@ export class UIScene extends Phaser.Scene {
       hpBarWidth,
       guardBar,
       guardBarWidth,
+      staminaBar,
+      staminaBarWidth,
+      staminaLabel,
+      chipsText,
+      buffBaseY: panelY + panelH + 6,
+      staminaRatio: 1,
+      exhausted: false,
       roleText,
       meterBar1,
       meterBar2,
@@ -499,6 +537,182 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
     this.toastContainer.add([this.toastBg, this.toastText]);
+  }
+
+  createBossIntroOverlay() {
+    const W = GAME_WIDTH;
+    const H = GAME_HEIGHT;
+    const c = this.add.container(0, 0).setDepth(950).setVisible(false);
+
+    this.introVignette = this.add.rectangle(W / 2, H / 2, W, H, 0x450a0a, 0);
+    this.introTopBar = this.add.container(0, -80);
+    this.introBottomBar = this.add.container(0, H + 80);
+    const topBg = this.add.rectangle(0, 0, W, 78, 0x020617, 0.94).setOrigin(0, 0);
+    const bottomBg = this.add.rectangle(0, -78, W, 78, 0x020617, 0.94).setOrigin(0, 0);
+    this.introTopStripe = this.textures.exists("hazard-stripe")
+      ? this.add.tileSprite(0, 66, W, 12, "hazard-stripe").setOrigin(0, 0)
+      : this.add.rectangle(0, 66, W, 12, 0xdc2626).setOrigin(0, 0);
+    this.introBottomStripe = this.textures.exists("hazard-stripe")
+      ? this.add.tileSprite(0, -78, W, 12, "hazard-stripe").setOrigin(0, 0)
+      : this.add.rectangle(0, -78, W, 12, 0xdc2626).setOrigin(0, 0);
+    this.introWarnText = this.add
+      .text(W / 2, 32, "⚠ WARNING ⚠", {
+        fontFamily: "'DM Mono', 'Noto Sans TC', sans-serif",
+        fontSize: "38px",
+        fontStyle: "bold",
+        color: "#ef4444",
+        stroke: "#000000",
+        strokeThickness: 6
+      })
+      .setOrigin(0.5);
+    this.introSubWarn = this.add
+      .text(W / 2, -42, "A NEW CHALLENGER APPROACHES", {
+        fontFamily: "'DM Mono', sans-serif",
+        fontSize: "14px",
+        fontStyle: "bold",
+        color: "#fca5a5"
+      })
+      .setOrigin(0.5);
+    this.introTopBar.add([topBg, this.introTopStripe, this.introWarnText]);
+    this.introBottomBar.add([bottomBg, this.introBottomStripe, this.introSubWarn]);
+
+    // Slanted name band that slams in from the right
+    this.introNameBand = this.add.container(W + 600, 300);
+    this.introBandBg = this.add.rectangle(0, 0, 760, 86, 0x7f1d1d, 0.92).setStrokeStyle(3, 0xfca5a5, 0.95);
+    this.introBandBg.setRotation(-0.06);
+    this.introTitleText = this.add
+      .text(-330, -30, "STAGE BOSS", {
+        fontFamily: "'DM Mono', 'Noto Sans TC', sans-serif",
+        fontSize: "15px",
+        fontStyle: "bold",
+        color: "#fecaca"
+      })
+      .setOrigin(0, 0.5)
+      .setRotation(-0.06);
+    this.introNameText = this.add
+      .text(0, 6, "BOSS", {
+        fontFamily: "'Noto Sans TC', sans-serif",
+        fontSize: "42px",
+        fontStyle: "bold",
+        color: "#fef3c7",
+        stroke: "#450a0a",
+        strokeThickness: 8
+      })
+      .setOrigin(0.5)
+      .setRotation(-0.06);
+    this.introStarsText = this.add
+      .text(330, 30, "", {
+        fontFamily: "'Noto Sans TC', sans-serif",
+        fontSize: "16px",
+        color: "#fbbf24",
+        stroke: "#000000",
+        strokeThickness: 4
+      })
+      .setOrigin(1, 0.5)
+      .setRotation(-0.06);
+    this.introNameBand.add([this.introBandBg, this.introTitleText, this.introNameText, this.introStarsText]);
+
+    c.add([this.introVignette, this.introTopBar, this.introBottomBar, this.introNameBand]);
+    this.bossIntroContainer = c;
+    this.bossIntroActive = false;
+
+    this.alertText = this.add
+      .text(W / 2, 128, "", {
+        fontFamily: "'Noto Sans TC', 'DM Mono', sans-serif",
+        fontSize: "26px",
+        fontStyle: "bold",
+        color: "#f87171",
+        stroke: "#000000",
+        strokeThickness: 6
+      })
+      .setOrigin(0.5)
+      .setDepth(940)
+      .setVisible(false);
+    this.alertFlash = this.add
+      .rectangle(W / 2, H / 2, W, H, 0xdc2626, 0)
+      .setDepth(939)
+      .setStrokeStyle(10, 0xdc2626, 0);
+    this.alertUntil = 0;
+  }
+
+  handleBossIntro(data = {}) {
+    const W = GAME_WIDTH;
+    const H = GAME_HEIGHT;
+    const minor = Boolean(data.minor);
+    const dur = data.durationMs || 3000;
+    const accent = minor ? 0xc2410c : 0x7f1d1d;
+    const c = this.bossIntroContainer;
+    this.tweens.killTweensOf([this.introTopBar, this.introBottomBar, this.introNameBand, this.introVignette, c]);
+
+    c.setVisible(true).setAlpha(1);
+    this.bossIntroActive = true;
+    this.introWarnText.setText(minor ? "⚠ MID-BOSS ⚠" : data.isMech ? "⚠ DANGER // 巨型機甲接近 ⚠" : "⚠ WARNING ⚠");
+    this.introWarnText.setFontSize(minor ? "30px" : data.isMech ? "30px" : "38px");
+    this.introWarnText.setColor(minor ? "#fb923c" : "#ef4444");
+    this.introSubWarn.setText(minor ? "ELITE ENEMY INCOMING" : "A DEADLY BOSS APPROACHES");
+    this.introBandBg.setFillStyle(accent, 0.92);
+    this.introBandBg.setStrokeStyle(3, minor ? 0xfdba74 : 0xfca5a5, 0.95);
+    this.introTitleText.setText(data.title || "");
+    this.introNameText.setText(data.name || "BOSS");
+    this.introNameText.setFontSize(minor ? "34px" : "42px");
+    this.introStarsText.setText(data.stars || "");
+
+    this.introTopBar.y = -80;
+    this.introBottomBar.y = H + 80;
+    this.introNameBand.x = W + 600;
+    this.introNameBand.y = minor ? 250 : 300;
+    this.introVignette.setFillStyle(minor ? 0x431407 : 0x450a0a, 0);
+
+    this.tweens.add({ targets: this.introTopBar, y: 0, duration: 260, ease: "Cubic.easeOut" });
+    this.tweens.add({ targets: this.introBottomBar, y: H, duration: 260, ease: "Cubic.easeOut" });
+    this.tweens.add({
+      targets: this.introVignette,
+      fillAlpha: minor ? 0.18 : 0.3,
+      duration: 220,
+      yoyo: true,
+      repeat: minor ? 1 : 3,
+      hold: 120
+    });
+    this.tweens.add({
+      targets: this.introNameBand,
+      x: W / 2,
+      delay: minor ? 250 : 650,
+      duration: 260,
+      ease: "Back.easeOut",
+      onComplete: () => {
+        this.cameras.main.shake(180, 0.006);
+      }
+    });
+
+    const outAt = Math.max(600, dur - 420);
+    this.time.delayedCall(outAt, () => {
+      this.tweens.add({ targets: this.introNameBand, x: -600, duration: 300, ease: "Cubic.easeIn" });
+      this.tweens.add({ targets: this.introTopBar, y: -80, duration: 300, ease: "Cubic.easeIn" });
+      this.tweens.add({
+        targets: this.introBottomBar,
+        y: H + 80,
+        duration: 300,
+        ease: "Cubic.easeIn",
+        onComplete: () => {
+          this.bossIntroActive = false;
+          c.setVisible(false);
+        }
+      });
+    });
+  }
+
+  handleAlert(data = {}) {
+    const dur = data.durationMs || 1200;
+    this.alertText.setText(data.text || "").setVisible(true).setColor(data.color || "#f87171");
+    this.alertText.setScale(1.3);
+    this.tweens.add({ targets: this.alertText, scale: 1, duration: 160, ease: "Back.easeOut" });
+    this.alertUntil = this.time.now + dur;
+    const isRed = !data.color;
+    this.alertFlash.setStrokeStyle(10, isRed ? 0xdc2626 : 0x22d3ee, 0.8);
+    this.alertFlash.setFillStyle(isRed ? 0xdc2626 : 0x22d3ee, 0.12);
+    this.tweens.killTweensOf(this.alertFlash);
+    this.alertFlash.setAlpha(1);
+    this.tweens.add({ targets: this.alertFlash, alpha: 0, duration: Math.min(dur, 700), ease: "Quad.easeOut" });
   }
 
   createOverlayButton(parentContainer, x, y, width, height, label, accentColor, onClick) {
@@ -807,6 +1021,30 @@ export class UIScene extends Phaser.Scene {
       panel.roleText.setText(isCpu ? "CPU PARTNER" : "PLAYER 2");
       panel.roleText.setColor(isCpu ? "#4ade80" : "#f472b6");
     }
+
+    const staRatio = Math.max(0, Math.min(1, (pData.stamina ?? 100) / Math.max(1, pData.maxStamina || 100)));
+    const infinite = (pData.buffs?.staminaInfiniteMs || 0) > 0;
+    panel.staminaRatio = staRatio;
+    panel.exhausted = Boolean(pData.exhausted);
+    panel.staminaInfinite = infinite;
+    panel.staminaBar.width = panel.staminaBarWidth * staRatio;
+    panel.staminaBar.fillColor = infinite
+      ? 0x60a5fa
+      : pData.exhausted
+        ? 0xef4444
+        : staRatio < 0.3
+          ? 0xf97316
+          : 0x4ade80;
+    panel.staminaLabel.setText(pData.exhausted ? "喘!" : "STA");
+
+    const chips = [];
+    const b = pData.buffs || {};
+    if (b.shieldHits > 0 && b.shieldMs > 0) chips.push(`🛡金鐘罩×${b.shieldHits} ${Math.ceil(b.shieldMs / 1000)}s`);
+    if (b.staminaInfiniteMs > 0) chips.push(`⚡體力無限 ${Math.ceil(b.staminaInfiniteMs / 1000)}s`);
+    if (b.speedBuffMs > 0) chips.push(`👟風火輪 ${Math.ceil(b.speedBuffMs / 1000)}s`);
+    panel.chipsText.setText(chips.join("  "));
+    const chipsOffset = chips.length ? 20 : 0;
+    panel.buffContainer.y = panel.buffBaseY + chipsOffset;
 
     const guardRatio = Math.max(0, Math.min(1, pData.guard / Math.max(1, pData.maxGuard || 100)));
     panel.guardBar.width = panel.guardBarWidth * guardRatio;
@@ -1126,6 +1364,9 @@ export class UIScene extends Phaser.Scene {
     this.clearOverlayFocus();
     this.goContainer.setVisible(false);
     this.bossContainer.setVisible(false);
+    this.bossIntroActive = false;
+    this.bossIntroContainer?.setVisible(false);
+    this.alertText?.setVisible(false);
     this.bannerText.setText("");
     this.comboText.setText("");
     this.comboBarBg.setVisible(false);
@@ -1143,6 +1384,11 @@ export class UIScene extends Phaser.Scene {
 
   _animatePanelStep(panel, time, delta) {
     if (!panel || !panel.container.visible) return;
+    if (panel.exhausted || (!panel.staminaInfinite && panel.staminaRatio < 0.3)) {
+      panel.staminaBar.setAlpha(Math.floor(time / 140) % 2 === 0 ? 0.45 : 1);
+    } else {
+      panel.staminaBar.setAlpha(1);
+    }
     if (panel.drainHp > panel.targetHp) {
       panel.drainHp = Math.max(panel.targetHp, panel.drainHp - (delta / 1000) * 38);
     } else {
@@ -1187,6 +1433,19 @@ export class UIScene extends Phaser.Scene {
   update(time, delta) {
     this._animatePanelStep(this.p1Hud, time, delta);
     this._animatePanelStep(this.p2Hud, time, delta);
+
+    if (this.bossIntroActive && this.introTopStripe?.tilePositionX !== undefined) {
+      this.introTopStripe.tilePositionX += delta * 0.12;
+      this.introBottomStripe.tilePositionX -= delta * 0.12;
+      this.introWarnText.setAlpha(Math.floor(time / 180) % 2 === 0 ? 1 : 0.35);
+    }
+    if (this.alertText?.visible) {
+      if (time >= this.alertUntil) {
+        this.alertText.setVisible(false);
+      } else {
+        this.alertText.setAlpha(Math.floor(time / 150) % 2 === 0 ? 1 : 0.55);
+      }
+    }
 
     if (this.goContainer.visible) {
       this.goContainer.x = GAME_WIDTH - 92 + Math.sin(time * 0.01) * 7;

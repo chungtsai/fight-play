@@ -1,12 +1,46 @@
 import Phaser from "phaser";
 import { ARENA, ITEM_CONFIG } from "../config/combatConfig.js";
 import { EXTENDED_ITEMS } from "../config/stagesConfig.js";
+import { ITEM_ICON_FRAMES } from "./ProceduralArt.js";
 
 const HEAL_ITEM_TYPES = new Set(["smallBaozi", "baozi", "bento"]);
+const BUFF_ITEM_TYPES = new Set(["staminaDrink", "shield", "speedShoes"]);
+
+const AURA_COLORS = {
+  nunchaku: 0xfbbf24,
+  energyDrink: 0x22d3ee,
+  bento: 0xfb923c,
+  staminaDrink: 0x60a5fa,
+  shield: 0xfde047,
+  speedShoes: 0xf97316,
+  firecracker: 0xef4444,
+  coinBag: 0xfacc15
+};
+
+const PICKUP_TEXT = {
+  staminaDrink: "運動飲料! 體力無限 12s",
+  shield: "金鐘罩! 抵擋 2 次傷害",
+  speedShoes: "風火輪! 移速UP・閃避省力",
+  firecracker: "鞭炮串 引爆!!"
+};
+
+function weightedPick(entries) {
+  const total = entries.reduce((sum, [, w]) => sum + Math.max(0, w), 0);
+  if (total <= 0) return entries[0]?.[0] || "smallBaozi";
+  let roll = Math.random() * total;
+  for (const [type, w] of entries) {
+    roll -= Math.max(0, w);
+    if (roll <= 0) return type;
+  }
+  return entries[entries.length - 1][0];
+}
 
 /**
- * Smart Drop Director managing ground item pickups (Nunchaku, Baozi, Bento, Energy Drink),
- * pity guarantees, parabolic bounce physics, full-HP/meter protection, and bonus scoring.
+ * Drop Director: need-based, paced item drops.
+ *  - Healing only shows up when someone is actually hurt (more & bigger when critical)
+ *  - Minimum interval between random drops so the floor isn't flooded
+ *  - Guaranteed rewards at meaningful moments: mid-boss kill, zone clear when hurt,
+ *    pre-boss supply cache, and a comeback drop when a boss changes phase
  */
 export class DropSystem {
   constructor(scene, audio, hitFeel, callbacks = {}) {
@@ -14,9 +48,22 @@ export class DropSystem {
     this.audio = audio;
     this.hitFeel = hitFeel;
     this.onBonusScore = callbacks.onBonusScore || (() => {});
+    this.onFirecracker = callbacks.onFirecracker || (() => {});
 
     this.items = [];
     this.killsWithoutDrop = 0;
+    this.lastRandomDropAt = -99999;
+  }
+
+  _alive(playersOrPlayer) {
+    return (Array.isArray(playersOrPlayer) ? playersOrPlayer : [playersOrPlayer]).filter(
+      (p) => p && p.isAlive?.()
+    );
+  }
+
+  _lowestHpRatio(players) {
+    if (!players.length) return 1;
+    return Math.min(...players.map((p) => p.health / Math.max(1, p.maxHealth)));
   }
 
   _rollHealType(preferLarge = false) {
@@ -31,63 +78,66 @@ export class DropSystem {
     return "smallBaozi";
   }
 
-  chooseItemType(playersOrPlayer, enemy = null) {
-    const players = Array.isArray(playersOrPlayer)
-      ? playersOrPlayer.filter((p) => p && p.isAlive?.())
-      : playersOrPlayer
-        ? [playersOrPlayer]
-        : [];
-    const lowestHpPlayer =
-      players.length > 0
-        ? players.reduce((best, p) =>
-            p.health / Math.max(1, p.maxHealth) < best.health / Math.max(1, best.maxHealth) ? p : best
-          )
-        : null;
-    const playerMissingNunchaku = players.some((p) => !p.hasNunchaku());
-    const playerNeedsMeter = players.some((p) => p.meter < p.maxMeter * 0.65);
+  chooseItemType(playersOrPlayer, enemy = null, { source = "kill" } = {}) {
+    const players = this._alive(playersOrPlayer);
+    const hpRatio = this._lowestHpRatio(players);
+    const anyHurt = players.some((p) => p.health < p.maxHealth);
+    const missingNunchaku = players.some((p) => !p.hasNunchaku());
+    const needsMeter = players.some((p) => p.meter < p.maxMeter * 0.6);
+    const lowStamina = players.some((p) => p.stamina < p.maxStamina * 0.35);
 
-    if (
-      lowestHpPlayer &&
-      lowestHpPlayer.health / Math.max(1, lowestHpPlayer.maxHealth) < ITEM_CONFIG.lowHpThreshold
-    ) {
-      if (Math.random() < ITEM_CONFIG.lowHpHealWeight) {
-        return this._rollHealType(true);
-      }
-      return Math.random() < 0.72 ? "nunchaku" : "energyDrink";
+    // 1) Healing gate scales with how hurt the team is
+    let healChance = ITEM_CONFIG.healthyHealWeight;
+    if (hpRatio < ITEM_CONFIG.criticalHpThreshold) healChance = 0.85;
+    else if (hpRatio < ITEM_CONFIG.lowHpThreshold) healChance = ITEM_CONFIG.lowHpHealWeight;
+    else if (hpRatio < 0.65) healChance = 0.38;
+    if (anyHurt && Math.random() < healChance) {
+      return this._rollHealType(hpRatio < ITEM_CONFIG.lowHpThreshold);
     }
 
-    if (playerMissingNunchaku) {
-      const weaponChance = enemy?.cfg?.preferWeaponDrop ? 0.72 : 0.56;
-      if (Math.random() < weaponChance) {
-        return "nunchaku";
-      }
-    }
-
-    if (playerNeedsMeter && Math.random() < 0.34) {
-      return "energyDrink";
-    }
-
-    const roll = Math.random();
-    if (roll < 0.28) return "smallBaozi";
-    if (roll < 0.54) return "baozi";
-    if (roll < 0.68) return "bento";
-    if (roll < 0.84) return "energyDrink";
-    return "nunchaku";
+    // 2) Utility / fun items weighted by context
+    const weights = [
+      ["nunchaku", missingNunchaku ? (enemy?.cfg?.preferWeaponDrop ? 34 : 18) : 0],
+      ["energyDrink", needsMeter ? 16 : 4],
+      ["staminaDrink", lowStamina ? 20 : 10],
+      ["shield", hpRatio < 0.6 ? 16 : 9],
+      ["speedShoes", 9],
+      ["firecracker", 13],
+      ["coinBag", source === "prop" ? 26 : 10]
+    ];
+    return weightedPick(weights);
   }
 
   onEnemyKilled(enemy, playersOrPlayer) {
     if (!enemy || enemy.isBoss) return;
+    const now = this.scene.time?.now ?? 0;
+
+    // Mid-bosses always pay out: their guaranteed item + a context pick
+    if (enemy.isMidBoss || enemy.cfg?.guaranteedDrop) {
+      if (enemy.cfg?.guaranteedDrop) {
+        this.spawnItem(enemy.x - 20, enemy.y, enemy.cfg.guaranteedDrop);
+      }
+      this.spawnItem(enemy.x + 20, enemy.y, this.chooseItemType(playersOrPlayer, enemy));
+      this.killsWithoutDrop = 0;
+      this.lastRandomDropAt = now;
+      return;
+    }
 
     const dropChance = enemy.cfg?.dropChance ?? ITEM_CONFIG.gruntDropChance;
     this.killsWithoutDrop += 1;
     const isPity = this.killsWithoutDrop >= ITEM_CONFIG.pityKills;
-    if (!isPity && Math.random() >= dropChance) {
+    const players = this._alive(playersOrPlayer);
+    const emergency = this._lowestHpRatio(players) < ITEM_CONFIG.criticalHpThreshold;
+    const tooSoon = now - this.lastRandomDropAt < ITEM_CONFIG.minDropIntervalMs;
+
+    if (!isPity && (tooSoon && !emergency)) return;
+    if (!isPity && Math.random() >= (emergency ? Math.max(dropChance, 0.45) : dropChance)) {
       return;
     }
 
     this.killsWithoutDrop = 0;
-    const itemType = this.chooseItemType(playersOrPlayer, enemy);
-    this.spawnItem(enemy.x, enemy.y, itemType);
+    this.lastRandomDropAt = now;
+    this.spawnItem(enemy.x, enemy.y, this.chooseItemType(playersOrPlayer, enemy));
   }
 
   spawnFromProp(x, y, guaranteedItem = null, playersOrPlayer = null) {
@@ -97,7 +147,45 @@ export class DropSystem {
       return;
     }
     if (Math.random() < ITEM_CONFIG.propDropChance) {
-      this.spawnItem(x, y, this.chooseItemType(targetPlayers));
+      this.spawnItem(x, y, this.chooseItemType(targetPlayers, null, { source: "prop" }));
+    }
+  }
+
+  /** Reward for clearing a zone: healing when hurt, sometimes a bonus utility item. */
+  onZoneCleared(playersOrPlayer, x, y, { preBoss = false } = {}) {
+    const players = this._alive(playersOrPlayer);
+    const hpRatio = this._lowestHpRatio(players);
+
+    if (preBoss) {
+      // Supply cache before the boss arena
+      if (players.some((p) => p.health < p.maxHealth)) {
+        this.spawnItem(x - 30, y, hpRatio < 0.5 ? "bento" : "baozi");
+      }
+      this.spawnItem(x + 30, y, Math.random() < 0.5 ? "staminaDrink" : "shield");
+      this.hitFeel.spawnFloatingText(x, y - 70, "決戰補給!", "buff");
+      return;
+    }
+
+    if (hpRatio < ITEM_CONFIG.zoneClearHealBelow) {
+      this.spawnItem(x, y, this._rollHealType(hpRatio < ITEM_CONFIG.criticalHpThreshold));
+    } else if (Math.random() < ITEM_CONFIG.zoneClearBonusChance) {
+      this.spawnItem(x, y, this.chooseItemType(players, null, { source: "zone" }));
+    }
+  }
+
+  /** Comeback drop when a boss enters a new phase. */
+  onBossPhaseChange(playersOrPlayer, boss) {
+    const players = this._alive(playersOrPlayer);
+    if (!boss || !players.length) return;
+    const hpRatio = this._lowestHpRatio(players);
+    const target = players.reduce((a, b) =>
+      a.health / a.maxHealth <= b.health / b.maxHealth ? a : b
+    );
+    const dropX = target.x + (boss.x > target.x ? -60 : 60);
+    if (hpRatio < 0.5) {
+      this.spawnItem(dropX, target.y, hpRatio < ITEM_CONFIG.criticalHpThreshold ? "bento" : "baozi");
+    } else if (Math.random() < 0.6) {
+      this.spawnItem(dropX, target.y, Math.random() < 0.5 ? "firecracker" : "energyDrink");
     }
   }
 
@@ -108,14 +196,7 @@ export class DropSystem {
 
     const container = this.scene.add.container(clampedX, clampedY);
     const shadow = this.scene.add.ellipse(0, 2, 26, 9, 0x020617, 0.55);
-    const auraColor =
-      itemType === "nunchaku"
-        ? 0xfbbf24
-        : itemType === "energyDrink"
-          ? 0x22d3ee
-          : itemType === "bento"
-            ? 0xfb923c
-            : 0x4ade80;
+    const auraColor = AURA_COLORS[itemType] ?? 0x4ade80;
     const aura = this.scene.add.ellipse(0, 1, 34, 12, auraColor, 0.22);
     aura.setStrokeStyle(1.5, auraColor, 0.85);
 
@@ -145,6 +226,11 @@ export class DropSystem {
   }
 
   buildItemIcon(itemType) {
+    if (ITEM_ICON_FRAMES[itemType] !== undefined && this.scene.textures.exists("item-icons")) {
+      const icon = this.scene.add.sprite(0, -18, "item-icons", ITEM_ICON_FRAMES[itemType]);
+      icon.setScale(itemType === "coinBag" ? 0.82 : 0.9);
+      return icon;
+    }
     const frameIndex = itemType === "nunchaku" ? 0 : 1;
     const icon = this.scene.add.sprite(0, -18, "items-props", frameIndex);
     switch (itemType) {
@@ -283,6 +369,28 @@ export class DropSystem {
       const healed = player.heal(healAmount);
       this.hitFeel.spawnHealParticles(player.x, player.y - 48, healed);
       this.audio.playHeal();
+      return true;
+    }
+
+    if (BUFF_ITEM_TYPES.has(item.type)) {
+      player.applyItemBuff(item.type);
+      this.hitFeel.spawnFloatingText(item.x, item.y - 42, PICKUP_TEXT[item.type], "buff");
+      this.hitFeel.spawnCycloneRing(player.x, player.y - 40, 52, false);
+      this.audio.playPickupWeapon();
+      return true;
+    }
+
+    if (item.type === "firecracker") {
+      this.hitFeel.spawnFloatingText(item.x, item.y - 42, PICKUP_TEXT.firecracker, "crit");
+      this.onFirecracker(player, item.x, item.y);
+      return true;
+    }
+
+    if (item.type === "coinBag") {
+      const pts = EXTENDED_ITEMS.coinBag.score;
+      this.onBonusScore(pts);
+      this.hitFeel.spawnFloatingText(item.x, item.y - 42, `+${pts} 金幣!`, "buff");
+      this.audio.playGoChime();
       return true;
     }
 

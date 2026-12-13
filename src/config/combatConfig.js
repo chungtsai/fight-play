@@ -28,7 +28,39 @@ export const PLAYER_CONFIG = {
   meterOnGuard: 4,
   meterOnJustGuard: 18,
   meterOnDamaged: 7,
-  meterOnKill: 10
+  meterOnKill: 10,
+
+  // Stamina (體力): every attack / dash / dodge spends it; running dry = EXHAUSTED.
+  maxStamina: 100,
+  staminaRegenDelayMs: 520,
+  staminaRegenPerSec: 30,
+  staminaIdleRegenMult: 1.7,
+  staminaGuardRegenMult: 0.45,
+  staminaCostByType: {
+    light: 6,
+    medium: 9,
+    heavy: 11,
+    finisher: 10,
+    nunchaku: 7,
+    nunchakuFinisher: 10
+  },
+  dashStaminaCost: 10,
+  exhaustedDurationMs: 1100,
+  exhaustedMoveMult: 0.4,
+  exhaustedRecoverTo: 40,
+
+  // Dodge roll (閃避): i-frames, perfect dodge triggers slow-motion counter window.
+  dodgeStaminaCost: 22,
+  dodgeDurationMs: 380,
+  dodgeIframeMs: 280,
+  dodgeSpeedX: 400,
+  dodgeSpeedY: 250,
+  perfectDodgeWindowMs: 190,
+  perfectDodgeSlowMs: 900,
+  perfectDodgeSlowScale: 0.3,
+  meterOnPerfectDodge: 20,
+  meterOnRushRepel: 14,
+  meterOnRushReversal: 26
 };
 
 export const MOVES = {
@@ -321,11 +353,17 @@ export const SKILL_CONFIG = {
 export const ITEM_CONFIG = {
   dropLifeMs: 15000,
   blinkLastMs: 3000,
-  pityKills: 4,
-  gruntDropChance: 0.35,
-  propDropChance: 0.85,
+  // Drop director pacing: fewer but better-timed drops
+  pityKills: 6,
+  gruntDropChance: 0.2,
+  propDropChance: 0.7,
+  minDropIntervalMs: 6500,
   lowHpThreshold: 0.45,
-  lowHpHealWeight: 0.65,
+  criticalHpThreshold: 0.3,
+  lowHpHealWeight: 0.75,
+  healthyHealWeight: 0.12,
+  zoneClearHealBelow: 0.55,
+  zoneClearBonusChance: 0.35,
   fullHpExpireBonus: 500,
   nunchaku: {
     durationMs: 30000,
@@ -374,7 +412,17 @@ export const ENEMY_CONFIG = {
     cooldownMs: 1450,
     score: 220,
     scale: 0.88,
-    tint: 0x7dd3fc
+    tint: 0x7dd3fc,
+    rush: {
+      label: "⚠ 飛身衝撞!",
+      chance: 0.5,
+      minDist: 120,
+      maxDist: 320,
+      speed: 470,
+      telegraphMs: 560,
+      damage: 11,
+      guardCost: 24
+    }
   },
   bruiser: {
     type: "bruiser",
@@ -391,8 +439,18 @@ export const ENEMY_CONFIG = {
     score: 280,
     scale: 0.94,
     tint: 0xfdba74,
-    dropChance: 0.65,
-    preferWeaponDrop: true
+    dropChance: 0.4,
+    preferWeaponDrop: true,
+    rush: {
+      label: "⚠ 鐵管突刺!",
+      chance: 0.3,
+      minDist: 110,
+      maxDist: 260,
+      speed: 400,
+      telegraphMs: 600,
+      damage: 13,
+      guardCost: 26
+    }
   },
   heavy: {
     type: "heavy",
@@ -414,7 +472,17 @@ export const ENEMY_CONFIG = {
     isElite: true,
     unblockableAttack: true,
     superArmorOnTelegraph: true,
-    dropChance: 0.75
+    dropChance: 0.45,
+    rush: {
+      label: "⚠ 蠻牛衝撞!",
+      chance: 0.55,
+      minDist: 130,
+      maxDist: 380,
+      speed: 420,
+      telegraphMs: 700,
+      damage: 18,
+      guardCost: 38
+    }
   },
   boss: {
     type: "boss",
