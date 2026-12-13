@@ -78,8 +78,8 @@ export const EXTENDED_ITEMS = {
     label: "風火輪球鞋",
     durationMs: 15000,
     moveMult: 1.3,
-    dodgeCostMult: 0.5,
-    desc: "移速+30%・閃避體力減半"
+    dashCostMult: 0.5,
+    desc: "移速+30%・前衝體力減半"
   },
   firecracker: {
     type: "firecracker",

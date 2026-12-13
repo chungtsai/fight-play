@@ -11,7 +11,6 @@ function emptyJustPressed() {
     punch: false,
     kick: false,
     guard: false,
-    dodge: false,
     ex: false,
     super: false,
     dash: false,
@@ -30,7 +29,7 @@ function emptyJustPressed() {
 /**
  * Autonomous 2P CPU partner AI producing InputManager-compatible control states.
  * Supports formation following, smart flanking, combo chaining, EX/Super usage,
- * telegraph defensive guards/dodges, and item pickup.
+ * telegraph defensive guards/escapes, and item pickup.
  */
 export class PartnerAI {
   constructor(scene) {
@@ -46,7 +45,6 @@ export class PartnerAI {
     this.lastAttackAt = -Infinity;
     this.pendingAction = null;
     this.avoidSideY = 1;
-    this.lastDodgeAt = -Infinity;
   }
 
   _findHazardThreat(selfPlayer) {
@@ -258,10 +256,7 @@ export class PartnerAI {
     this.decisionTimerMs = 95 + Math.random() * 50;
     this.guardHeld = false;
 
-    const canAct = selfPlayer.state === "IDLE" || selfPlayer.state === "WALK" || selfPlayer.state === "GUARD";
-    const dodgeAffordable = selfPlayer.stamina >= 24 || selfPlayer.hasInfiniteStamina?.();
-
-    // 0. Boss hazards (missile reticles / laser lanes): roll or walk out
+    // 0. Boss hazards (missile reticles / laser lanes): walk out of the zone
     const hazard = this._findHazardThreat(selfPlayer);
     if (hazard) {
       const escY = hazard.laser
@@ -270,10 +265,6 @@ export class PartnerAI {
       const escX = hazard.laser ? 0 : selfPlayer.x < hazard.x ? -1 : 1;
       this.desiredMoveX = escX * 0.8;
       this.desiredMoveY = escY;
-      if (hazard.imminent && canAct && dodgeAffordable && now - this.lastDodgeAt > 700) {
-        this.lastDodgeAt = now;
-        justPressed.dodge = true;
-      }
       return { moveX: this.desiredMoveX, moveY: this.desiredMoveY, guardHeld: false, justPressed };
     }
 
@@ -301,9 +292,12 @@ export class PartnerAI {
       const escapeDirX = selfPlayer.x < threat.x ? -1 : 1;
       this.desiredMoveX = escapeDirX * 0.7;
       this.desiredMoveY = escapeDirY * 0.95;
-      if (canAct && dodgeAffordable && threat.stateTimerMs < 260 && now - this.lastDodgeAt > 800) {
-        this.lastDodgeAt = now;
-        justPressed.dodge = true;
+      if (
+        (selfPlayer.state === "IDLE" || selfPlayer.state === "WALK") &&
+        now - this.lastDashAt > 1100
+      ) {
+        this.lastDashAt = now;
+        justPressed.dash = true;
       }
       return {
         moveX: this.desiredMoveX,

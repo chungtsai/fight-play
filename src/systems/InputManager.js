@@ -24,8 +24,6 @@ const SINGLE_KEY_TO_ACTIONS = {
   KeyC: ["guard"],
   ShiftLeft: ["guard"],
   ShiftRight: ["guard"],
-  KeyO: ["dodge"],
-  KeyV: ["dodge"],
   KeyU: ["ex"],
   KeyQ: ["ex"],
   KeyI: ["super"],
@@ -49,8 +47,6 @@ const P1_KEY_TO_ACTIONS = {
   KeyL: ["guard"],
   KeyC: ["guard"],
   ShiftLeft: ["guard"],
-  KeyO: ["dodge"],
-  KeyV: ["dodge"],
   KeyU: ["ex"],
   KeyQ: ["ex"],
   KeyI: ["super"],
@@ -74,8 +70,6 @@ const P2_KEY_TO_ACTIONS = {
   Numpad3: ["guard"],
   Slash: ["guard"],
   ShiftRight: ["guard"],
-  Numpad6: ["dodge"],
-  KeyM: ["dodge"],
   Numpad4: ["ex"],
   Semicolon: ["ex"],
   Numpad5: ["super"],
@@ -90,7 +84,6 @@ const ACTION_KEYS = [
   "punch",
   "kick",
   "guard",
-  "dodge",
   "ex",
   "super",
   "dash",
@@ -103,7 +96,6 @@ const TOUCH_ALLOWED_ACTIONS = new Set([
   "punch",
   "kick",
   "guard",
-  "dodge",
   "ex",
   "super",
   "dash",
@@ -141,7 +133,6 @@ function createEmptyJustPressed() {
     punch: false,
     kick: false,
     guard: false,
-    dodge: false,
     ex: false,
     super: false,
     dash: false,
@@ -223,6 +214,14 @@ export class InputManager {
     if (typeof window !== "undefined") {
       window.addEventListener("keydown", this._onKeyDown);
       window.addEventListener("keyup", this._onKeyUp);
+      // Release everything when focus is lost: browsers don't deliver keyup events
+      // for keys released while the window is unfocused, which left movement stuck.
+      this._onFocusLost = () => this.releaseAllInputs();
+      this._onVisibility = () => {
+        if (document.visibilityState !== "visible") this.releaseAllInputs();
+      };
+      window.addEventListener("blur", this._onFocusLost);
+      document.addEventListener("visibilitychange", this._onVisibility);
       window.addEventListener("gamepadconnected", this._onGamepadConnected);
       window.addEventListener("gamepaddisconnected", this._onGamepadDisconnected);
 
@@ -301,6 +300,23 @@ export class InputManager {
     const code = event?.code;
     if (!code) return;
     this.keysHeld.delete(code);
+    // macOS swallows keyup for keys released while Cmd is held; drop everything on Cmd release
+    if (code === "MetaLeft" || code === "MetaRight") {
+      this.keysHeld.clear();
+    }
+  }
+
+  /** Clears every held key / touch input so no direction or button can stay latched. */
+  releaseAllInputs() {
+    this.keysHeld.clear();
+    this._touchMoveX = 0;
+    this._touchMoveY = 0;
+    this._touchButtons.clear();
+    for (const slot of this._slots) {
+      slot.queuedActions.clear();
+      slot.prevKbGpLeft = false;
+      slot.prevKbGpRight = false;
+    }
   }
 
   _getConnectedGamepads() {
@@ -428,8 +444,7 @@ export class InputManager {
       heldActions.add("dash");
       heldActions.add("confirm");
     }
-    if (lb || (lt && !rt)) heldActions.add("guard");
-    if (rb) heldActions.add("dodge");
+    if (lb || rb || (lt && !rt)) heldActions.add("guard");
     if (rt) heldActions.add("super");
     if (isGamepadButtonPressed(buttons[9])) {
       heldActions.add("pause");
@@ -650,6 +665,8 @@ export class InputManager {
       window.removeEventListener("keyup", this._onKeyUp);
       window.removeEventListener("gamepadconnected", this._onGamepadConnected);
       window.removeEventListener("gamepaddisconnected", this._onGamepadDisconnected);
+      window.removeEventListener("blur", this._onFocusLost);
+      document.removeEventListener("visibilitychange", this._onVisibility);
     }
     this.keysHeld.clear();
     this._touchButtons.clear();

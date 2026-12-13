@@ -10,7 +10,6 @@ const ACTION_BUTTONS = [
   { action: "kick", label: "踢", className: "tc-btn-kick" },
   { action: "guard", label: "防", className: "tc-btn-guard" },
   { action: "dash", label: "衝", className: "tc-btn-dash" },
-  { action: "dodge", label: "閃", className: "tc-btn-dodge" },
   { action: "ex", label: "EX", className: "tc-btn-ex" },
   { action: "super", label: "MAX", className: "tc-btn-super" },
 ];
@@ -170,7 +169,12 @@ export class TouchControls {
 
   _bindStickEvents(stickZone) {
     const onPointerDown = (event) => {
-      if (this._stickPointerId !== null) return;
+      // A new touch on the stick always takes over. If a previous release event was lost
+      // (finger slid off-screen, OS gesture, app switch) the old pointer would otherwise
+      // keep the stick locked in its last direction forever.
+      if (this._stickPointerId !== null && this._stickPointerId !== event.pointerId) {
+        this._resetStick();
+      }
       event.preventDefault?.();
       this.audioSystem?.unlock?.();
 
@@ -216,7 +220,52 @@ export class TouchControls {
     stickZone.addEventListener("pointercancel", onPointerEnd);
     stickZone.addEventListener("lostpointercapture", onPointerEnd);
 
+    // Safety nets for release events that never reach the stick zone
+    const onWindowPointerEnd = (event) => {
+      if (this._stickPointerId !== null && event.pointerId === this._stickPointerId) {
+        this._resetStick();
+      }
+    };
+    const onWindowTouchEnd = (event) => {
+      if (this._stickPointerId === null) return;
+      const touches = event.touches || [];
+      if (touches.length === 0) {
+        this._resetAllInputs();
+        return;
+      }
+      const rect = stickZone.getBoundingClientRect();
+      const margin = 80; // finger may legitimately drift outside the zone while steering
+      const stillOnStick = Array.from(touches).some(
+        (t) =>
+          t.clientX >= rect.left - margin &&
+          t.clientX <= rect.right + margin &&
+          t.clientY >= rect.top - margin &&
+          t.clientY <= rect.bottom + margin
+      );
+      if (!stillOnStick) {
+        this._resetStick();
+      }
+    };
+    const onFocusLost = () => this._resetAllInputs();
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") this._resetAllInputs();
+    };
+    window.addEventListener("pointerup", onWindowPointerEnd, true);
+    window.addEventListener("pointercancel", onWindowPointerEnd, true);
+    window.addEventListener("touchend", onWindowTouchEnd, true);
+    window.addEventListener("touchcancel", onWindowTouchEnd, true);
+    window.addEventListener("blur", onFocusLost);
+    window.addEventListener("pagehide", onFocusLost);
+    document.addEventListener("visibilitychange", onVisibility);
+
     this._cleanups.push(() => {
+      window.removeEventListener("pointerup", onWindowPointerEnd, true);
+      window.removeEventListener("pointercancel", onWindowPointerEnd, true);
+      window.removeEventListener("touchend", onWindowTouchEnd, true);
+      window.removeEventListener("touchcancel", onWindowTouchEnd, true);
+      window.removeEventListener("blur", onFocusLost);
+      window.removeEventListener("pagehide", onFocusLost);
+      document.removeEventListener("visibilitychange", onVisibility);
       stickZone.removeEventListener("pointerdown", onPointerDown);
       stickZone.removeEventListener("pointermove", onPointerMove);
       stickZone.removeEventListener("pointerup", onPointerEnd);

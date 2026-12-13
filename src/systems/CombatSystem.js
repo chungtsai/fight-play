@@ -19,20 +19,7 @@ export class CombatSystem {
     this.onPlayerKilled = callbacks.onPlayerKilled || (() => {});
     this.onJustGuard = callbacks.onJustGuard || (() => {});
     this.onPlayerDamaged = callbacks.onPlayerDamaged || (() => {});
-    this.onPerfectDodge = callbacks.onPerfectDodge || (() => {});
     this.onRushRepelled = callbacks.onRushRepelled || (() => {});
-  }
-
-  /** Shared resolution when a dodging player slips through an attack or hazard. */
-  handleDodgeThrough(player, now) {
-    if (player.isInPerfectDodgeWindow?.(now) && player.consumePerfectDodge()) {
-      this.onPerfectDodge(player);
-      this.hitFeel.triggerHitstop(60);
-      this.hitFeel.microZoom(1.04, 180);
-      if (player.controlMode === "human") {
-        this.inputManager?.rumble("parry", player.playerIndex || 0);
-      }
-    }
   }
 
   /**
@@ -364,10 +351,7 @@ export class CombatSystem {
 
   resolveEnemyAttacks(enemies, playersOrPlayer, now) {
     const players = Array.isArray(playersOrPlayer) ? playersOrPlayer : [playersOrPlayer];
-    // Dodging players stay in the list so a roll *through* an attack can score a Perfect Dodge
-    const targetPlayers = players.filter(
-      (p) => p && p.isAlive() && (!p.isInvulnerable(now) || p.isDodgeInvulnerable?.(now))
-    );
+    const targetPlayers = players.filter((p) => p && p.isAlive() && !p.isInvulnerable(now));
     if (!targetPlayers.length) return;
 
     for (const enemy of enemies) {
@@ -401,11 +385,6 @@ export class CombatSystem {
 
         enemy.attackHitPlayers?.add(player);
 
-        // 0. Dodge roll i-frames: attack whiffs; fresh rolls are PERFECT
-        if (player.isDodgeInvulnerable?.(now)) {
-          this.handleDodgeThrough(player, now);
-          continue;
-        }
         if (player.isInvulnerable(now)) continue;
 
         const hitDirX = isRadial ? (dx !== 0 ? Math.sign(dx) : enemy.facing) : enemy.facing;

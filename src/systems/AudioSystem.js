@@ -660,26 +660,6 @@ export class AudioSystem {
     osc.stop(now + dur);
   }
 
-  playDodge(perfect = false) {
-    if (!this.ready()) return;
-    this._synthWhoosh(false);
-    if (!perfect) return;
-    const now = this.ctx.currentTime;
-    const out = this._sfxOutput();
-    [0, 0.07].forEach((offset, idx) => {
-      const osc = this.ctx.createOscillator();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(idx === 0 ? 1320 : 1760, now + offset);
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.09, now + offset);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.18);
-      osc.connect(gain);
-      gain.connect(out);
-      osc.start(now + offset);
-      osc.stop(now + offset + 0.18);
-    });
-  }
-
   playRepel() {
     this._playSfx("just-guard", this._synthJustGuard, { varyPitch: true, gain: 1.1 });
     if (this.ready()) this._synthKnockdownBounce();

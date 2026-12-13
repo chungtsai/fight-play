@@ -96,11 +96,6 @@ export class Player extends Phaser.GameObjects.Container {
     this.pendingExhaust = false;
     this.lastNoStaminaHintAt = -9999;
 
-    // Dodge roll
-    this.dodgeStartAt = -9999;
-    this.dodgeVx = 0;
-    this.dodgeVy = 0;
-    this.perfectDodgeReady = false;
 
     // Timed pickup buffs
     this.staminaInfiniteMs = 0;
@@ -207,34 +202,8 @@ export class Player extends Phaser.GameObjects.Container {
       this.state === "DEAD" ||
       this.state === "KNOCKDOWN" ||
       this.state === "SUPER_ART" ||
-      now < this.wakeupUntil ||
-      this.isDodgeInvulnerable(now)
+      now < this.wakeupUntil
     );
-  }
-
-  isDodgeInvulnerable(now) {
-    return this.state === "DODGE" && now - this.dodgeStartAt <= PLAYER_CONFIG.dodgeIframeMs;
-  }
-
-  /** True while the roll is fresh enough that an attack passing through counts as PERFECT. */
-  isInPerfectDodgeWindow(now) {
-    return (
-      this.state === "DODGE" &&
-      this.perfectDodgeReady &&
-      now - this.dodgeStartAt <= PLAYER_CONFIG.perfectDodgeWindowMs
-    );
-  }
-
-  consumePerfectDodge() {
-    if (!this.perfectDodgeReady) return false;
-    this.perfectDodgeReady = false;
-    this.addMeter(Math.round(PLAYER_CONFIG.meterOnPerfectDodge * this.meterGainMult));
-    this.stamina = Math.min(this.maxStamina, this.stamina + 25);
-    this.hitFeel.spawnFloatingText(this.x, this.y - 92, "PERFECT DODGE!", "parry");
-    this.hitFeel.spawnBlinkEffect?.(this.x - this.dodgeVx * 0.12, this.y, this.x, this.y, 0x67e8f9);
-    this.audio.playDodge?.(true);
-    this._rumble("parry");
-    return true;
   }
 
   hasInfiniteStamina() {
@@ -324,55 +293,6 @@ export class Player extends Phaser.GameObjects.Container {
     this._rumble("light");
   }
 
-  _canStartDodge() {
-    return (
-      this.state === "IDLE" ||
-      this.state === "WALK" ||
-      this.state === "GUARD" ||
-      this.state === "DASH" ||
-      (this.state === "ATTACK" &&
-        this.currentMove &&
-        this.attackElapsedMs >= this.effectiveStartupMs + this.effectiveActiveMs)
-    );
-  }
-
-  startDodge(now, input) {
-    const cost = Math.round(
-      PLAYER_CONFIG.dodgeStaminaCost *
-        (this.hasSpeedBuff() ? EXTENDED_ITEMS.speedShoes.dodgeCostMult : 1)
-    );
-    if (!this._spendStamina(cost, now)) return false;
-
-    const dirX = Math.abs(input?.moveX || 0) > 0.25 ? Math.sign(input.moveX) : 0;
-    let dirY = Math.abs(input?.moveY || 0) > 0.35 ? Math.sign(input.moveY) : 0;
-    if (dirX === 0 && dirY === 0) {
-      // Neutral dodge: sidestep out of the current lane toward the arena centre
-      // (beats charges and laser lanes; a backward roll would get run down by a rush)
-      const bounds = this.scene.physics?.world?.bounds;
-      const midY = bounds ? bounds.y + bounds.height / 2 : 395;
-      dirY = this.y <= midY ? 1 : -1;
-    }
-    const speedMult = this.hasSpeedBuff() ? 1.12 : 1;
-    this.dodgeVx = dirX * PLAYER_CONFIG.dodgeSpeedX * speedMult;
-    this.dodgeVy = dirY * PLAYER_CONFIG.dodgeSpeedY * speedMult;
-    if (dirX !== 0 && dirY !== 0) {
-      this.dodgeVx *= 0.8;
-      this.dodgeVy *= 0.8;
-    }
-
-    this.state = "DODGE";
-    this.dodgeStartAt = now;
-    this.perfectDodgeReady = true;
-    this.stateTimerMs = PLAYER_CONFIG.dodgeDurationMs;
-    this.currentMove = null;
-    this.bufferedAction = null;
-    this.body.setVelocity(this.dodgeVx, this.dodgeVy);
-    this.hitFeel.spawnDustPuff(this.x, this.y, 4);
-    this.audio.playDodge?.(false);
-    this._rumble("light");
-    return true;
-  }
-
   isInSuperFlash() {
     const flashMs = this.charConfig?.superArt?.flashMs ?? 350;
     return this.state === "SUPER_ART" && this.skillElapsedMs < flashMs;
@@ -449,22 +369,9 @@ export class Player extends Phaser.GameObjects.Container {
 
     if (
       this.controlMode === "human" &&
-      (jp.punch || jp.kick || jp.ex || jp.super || jp.dash || jp.dodge)
+      (jp.punch || jp.kick || jp.ex || jp.super || jp.dash)
     ) {
       this.audio.unlock();
-    }
-
-    // Dodge roll: dedicated button, or Guard + Dash / Guard + double-tap
-    const guardHeldNow = Boolean(input?.guardHeld);
-    const wantsDodge =
-      jp.dodge || (guardHeldNow && (jp.dash || jp.dashLeft || jp.dashRight));
-    if (wantsDodge && this._canStartDodge()) {
-      const dodgeInput = { moveX: input?.moveX || 0, moveY: input?.moveY || 0 };
-      if (jp.dashLeft && !jp.dodge) dodgeInput.moveX = -1;
-      if (jp.dashRight && !jp.dodge) dodgeInput.moveX = 1;
-      if (this.startDodge(now, dodgeInput)) {
-        return;
-      }
     }
 
     if (jp.super) {
@@ -525,7 +432,10 @@ export class Player extends Phaser.GameObjects.Container {
   }
 
   startDash(dir) {
-    if (!this._spendStamina(PLAYER_CONFIG.dashStaminaCost, this.scene.time.now)) return;
+    const dashCost = Math.round(
+      PLAYER_CONFIG.dashStaminaCost * (this.hasSpeedBuff() ? EXTENDED_ITEMS.speedShoes.dashCostMult : 1)
+    );
+    if (!this._spendStamina(dashCost, this.scene.time.now)) return;
     this.state = "DASH";
     this.dashDir = dir;
     this.facing = dir;
@@ -802,7 +712,7 @@ export class Player extends Phaser.GameObjects.Container {
         let mult = 1;
         if (this.state === "IDLE") mult = PLAYER_CONFIG.staminaIdleRegenMult;
         else if (this.state === "GUARD") mult = PLAYER_CONFIG.staminaGuardRegenMult;
-        else if (this.state === "ATTACK" || this.state === "DODGE" || this.state === "DASH") mult = 0;
+        else if (this.state === "ATTACK" || this.state === "DASH") mult = 0;
         this.stamina = Math.min(
           this.maxStamina,
           this.stamina + (PLAYER_CONFIG.staminaRegenPerSec * mult * delta) / 1000
@@ -917,19 +827,6 @@ export class Player extends Phaser.GameObjects.Container {
           if (this.state === "GUARD_BREAK") {
             this.guardGauge = Math.round(this.maxGuard * 0.45);
           }
-          this.state = "IDLE";
-        }
-        break;
-      }
-
-      case "DODGE": {
-        this.stateTimerMs -= delta;
-        const t = 1 - Math.max(0, this.stateTimerMs) / PLAYER_CONFIG.dodgeDurationMs;
-        const ease = t < 0.6 ? 1 : Math.max(0, 1 - (t - 0.6) / 0.4);
-        this.body.setVelocity(this.dodgeVx * ease, this.dodgeVy * ease);
-        if (this.stateTimerMs <= 0) {
-          this.perfectDodgeReady = false;
-          this.body.setVelocity(0, 0);
           this.state = "IDLE";
         }
         break;
@@ -1553,15 +1450,6 @@ export class Player extends Phaser.GameObjects.Container {
         this.sprite.x = this.facing * (5 + pulse * 3);
         this.sprite.setRotation(this.facing * 0.06);
       }
-    } else if (this.state === "DODGE") {
-      const t = 1 - Math.max(0, this.stateTimerMs) / PLAYER_CONFIG.dodgeDurationMs;
-      const rollDir = this.dodgeVx !== 0 ? Math.sign(this.dodgeVx) : this.facing;
-      this.sprite.setFrame(5);
-      this.sprite.setFlipX(this.facing < 0);
-      this.sprite.setScale(this.baseScale * 1.02, this.baseScale * (0.78 + 0.18 * Math.abs(Math.cos(t * Math.PI))));
-      this.sprite.x = 0;
-      this.sprite.setRotation(rollDir * t * Math.PI * 2 * (this.dodgeVx !== 0 ? 1 : 0));
-      this.sprite.setAlpha(this.isDodgeInvulnerable(now) ? 0.55 : 0.9);
     } else if (this.state === "EXHAUSTED") {
       const pant = Math.sin(now * 0.02);
       this.sprite.setFrame(5);

@@ -5,7 +5,7 @@ import {
   DEFAULT_P2_CHAR_ID,
   getCharacterConfig
 } from "../config/charactersConfig.js";
-import { GAME_HEIGHT, GAME_WIDTH, ITEM_CONFIG, PLAYER_CONFIG } from "../config/combatConfig.js";
+import { GAME_HEIGHT, GAME_WIDTH, ITEM_CONFIG } from "../config/combatConfig.js";
 import {
   DIFFICULTY_PRESETS,
   EXTENDED_ITEMS,
@@ -127,8 +127,6 @@ export class StreetScene extends Phaser.Scene {
     this.stageCleared = false;
     this.wasInSuperFlash = false;
     this.cinematic = null;
-    this.slowMoUntil = 0;
-    this.slowMoScale = 1;
 
     this.currentZoneIndex = 0;
     this.zoneState = "ADVANCING";
@@ -138,7 +136,6 @@ export class StreetScene extends Phaser.Scene {
     this.stageStats = {
       justGuardCount: 0,
       damageTaken: 0,
-      perfectDodgeCount: 0,
       rushRepelCount: 0
     };
 
@@ -164,10 +161,6 @@ export class StreetScene extends Phaser.Scene {
         onPlayerDamaged: (dmg) => {
           this.stageStats.damageTaken += dmg;
         },
-        onPerfectDodge: () => {
-          this.stageStats.perfectDodgeCount += 1;
-          this.triggerSlowMo(PLAYER_CONFIG.perfectDodgeSlowMs, PLAYER_CONFIG.perfectDodgeSlowScale);
-        },
         onRushRepelled: () => {
           this.stageStats.rushRepelCount += 1;
         }
@@ -178,18 +171,11 @@ export class StreetScene extends Phaser.Scene {
     this.hazards = new HazardSystem(this, this.hitFeel, this.audio, {
       onPlayerHit: (player, dmg, dirX, now, opts) =>
         this.combat.applyHazardHit(player, dmg, dirX, now, opts),
-      onPlayerDodged: (player, now) => this.combat.handleDodgeThrough(player, now),
       onEnemyHit: (enemy, dmg, dirX) => {
         const killed = enemy.applyBowlingImpact(dmg, dirX);
         if (killed) this.handleEnemyKilled(enemy);
       }
     });
-
-    this.slowMoOverlay = this.add
-      .rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x22d3ee, 0.1)
-      .setScrollFactor(0)
-      .setDepth(845)
-      .setVisible(false);
 
     this.createAnimations();
     this.drawNeonStreet();
@@ -790,7 +776,7 @@ export class StreetScene extends Phaser.Scene {
     for (const p of this.players) {
       if (!p?.body) continue;
       p.body.setVelocity(0, 0);
-      if (p.state === "WALK" || p.state === "DASH" || p.state === "DODGE") {
+      if (p.state === "WALK" || p.state === "DASH") {
         p.state = "IDLE";
       }
       p.bufferedAction = null;
@@ -843,12 +829,6 @@ export class StreetScene extends Phaser.Scene {
     if (cin?.enemy?.active) {
       cin.enemy.endIntro(this.time.now);
     }
-  }
-
-  triggerSlowMo(durationMs, scale) {
-    this.slowMoUntil = this.time.now + durationMs;
-    this.slowMoScale = scale;
-    this.game.events.emit("hud:alert", { text: "PERFECT DODGE — 反擊時間!", durationMs: 700, color: "#67e8f9" });
   }
 
   detonateFirecracker(player, x, y) {
@@ -1235,12 +1215,6 @@ export class StreetScene extends Phaser.Scene {
       }
     }
 
-    const slowMoActive = time < this.slowMoUntil;
-    const enemyDelta = slowMoActive ? delta * this.slowMoScale : delta;
-    if (this.slowMoOverlay.visible !== slowMoActive) {
-      this.slowMoOverlay.setVisible(slowMoActive);
-    }
-
     const aiContext = {
       players: this.players,
       enemies: this.enemies,
@@ -1271,20 +1245,9 @@ export class StreetScene extends Phaser.Scene {
     } else {
       const tokenHolders = this.assignAttackTokens();
       for (const enemy of this.enemies) {
-        // Undo last frame's slow-mo velocity scaling so AI logic sees true velocities
-        if (enemy.body && enemy._velScale) {
-          enemy.body.velocity.x /= enemy._velScale;
-          enemy.body.velocity.y /= enemy._velScale;
-          enemy._velScale = 0;
-        }
-        enemy.updateAI(enemyDelta, time, this.players, tokenHolders.has(enemy));
-        if (slowMoActive && enemy.active && enemy.body) {
-          enemy.body.velocity.x *= this.slowMoScale;
-          enemy.body.velocity.y *= this.slowMoScale;
-          enemy._velScale = this.slowMoScale;
-        }
+        enemy.updateAI(delta, time, this.players, tokenHolders.has(enemy));
       }
-      this.hazards.update(enemyDelta, this.players, this.enemies, time);
+      this.hazards.update(delta, this.players, this.enemies, time);
     }
 
     if (!this.gameOver && !this.stageCleared) {

@@ -30,7 +30,7 @@ export const PLAYER_CONFIG = {
   meterOnDamaged: 7,
   meterOnKill: 10,
 
-  // Stamina (體力): every attack / dash / dodge spends it; running dry = EXHAUSTED.
+  // Stamina (體力): every attack / dash spends it; running dry = EXHAUSTED.
   maxStamina: 100,
   staminaRegenDelayMs: 520,
   staminaRegenPerSec: 30,
@@ -49,16 +49,6 @@ export const PLAYER_CONFIG = {
   exhaustedMoveMult: 0.4,
   exhaustedRecoverTo: 40,
 
-  // Dodge roll (閃避): i-frames, perfect dodge triggers slow-motion counter window.
-  dodgeStaminaCost: 22,
-  dodgeDurationMs: 380,
-  dodgeIframeMs: 280,
-  dodgeSpeedX: 400,
-  dodgeSpeedY: 250,
-  perfectDodgeWindowMs: 190,
-  perfectDodgeSlowMs: 900,
-  perfectDodgeSlowScale: 0.3,
-  meterOnPerfectDodge: 20,
   meterOnRushRepel: 14,
   meterOnRushReversal: 26
 };

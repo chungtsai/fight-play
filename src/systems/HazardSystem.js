@@ -5,8 +5,8 @@ import Phaser from "phaser";
  *  - Missiles / bombs: arc from the launcher to a telegraphed ground reticle, then explode.
  *  - Laser sweeps: a flashing lane warning followed by a full-width beam.
  *
- * Hazards are unblockable — the player must reposition or dodge-roll through them
- * (dodge i-frames work, and a well-timed roll counts as a PERFECT DODGE).
+ * Hazards are unblockable — the player must read the telegraph and move out of the zone/lane
+ * (a 金鐘罩 shield still absorbs a hit).
  * Explosions also hurt regular enemies, so luring grunts into the blast zone pays off.
  */
 export class HazardSystem {
@@ -15,7 +15,6 @@ export class HazardSystem {
     this.hitFeel = hitFeel;
     this.audio = audio;
     this.onPlayerHit = callbacks.onPlayerHit || (() => {});
-    this.onPlayerDodged = callbacks.onPlayerDodged || (() => {});
     this.onEnemyHit = callbacks.onEnemyHit || (() => {});
 
     this.bombs = [];
@@ -68,8 +67,8 @@ export class HazardSystem {
       length,
       elapsedMs: 0,
       fired: false,
-      hitPlayers: new Set(),
-      dodgedPlayers: new Set()
+      hitPlayers: new Set()
+
     });
     this.audio?.playLaser?.(true);
   }
@@ -90,10 +89,6 @@ export class HazardSystem {
 
     for (const p of players) {
       if (!p || !p.isAlive() || !inside(p.x, p.y)) continue;
-      if (p.isDodgeInvulnerable?.(now)) {
-        this.onPlayerDodged(p, now);
-        continue;
-      }
       if (p.isInvulnerable(now)) continue;
       const dirX = p.x >= cx ? 1 : -1;
       this.onPlayerHit(p, damage, dirX, now, { knockdown: true, source: "explosion" });
@@ -226,14 +221,9 @@ export class HazardSystem {
       g.fillRect(left, L.y - L.halfWidthY, width, L.halfWidthY * 2);
 
       for (const p of players) {
-        if (!p || !p.isAlive() || L.hitPlayers.has(p) || L.dodgedPlayers.has(p)) continue;
+        if (!p || !p.isAlive() || L.hitPlayers.has(p)) continue;
         if (Math.abs(p.y - L.y) > L.halfWidthY + 6) continue;
         if (p.x < left || p.x > left + width) continue;
-        if (p.isDodgeInvulnerable?.(now)) {
-          L.dodgedPlayers.add(p);
-          this.onPlayerDodged(p, now);
-          continue;
-        }
         if (p.isInvulnerable(now)) continue;
         L.hitPlayers.add(p);
         this.onPlayerHit(p, L.damage, L.dir, now, { knockdown: true, source: "laser" });
